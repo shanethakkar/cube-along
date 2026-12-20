@@ -10,7 +10,9 @@ from .geometry import COLORS, moved
 from .tracking import starting_cube
 from .review import CREDIT, HEIGHT, MINT, MUTED, PANEL, TEXT, WIDTH, encode, font, letterbox
 
-SAMPLES = {"c364c2db31c664f9c2714fe119ce9b58747ec8c9fc82e189603a548dc11db288",
+SAMPLES = {"4d1905c9c63b1bbcde58ab040d36639cd08c07a1bdfdd4af4b6bf84145462aba",
+           "bdda876555797590c8034875955ef4c54dcb5b1f56ab0bd396a0387dde2b42b7",
+           "c364c2db31c664f9c2714fe119ce9b58747ec8c9fc82e189603a548dc11db288",
            "c687ae4eeb86362531a13bb939bcb0d74e91c08f13b24ef2d64d02cc0f550f6a",
            "12de8a02af84b933dda0ec7923396f717f335421bc4a18987bb0c03e4d25d733",
            "7b158221aa1edf0cb544bc86546a4e8627194fd4c5283a892c392427b1a2f95c",
@@ -38,6 +40,8 @@ def overlay(image, faces):
 def movie(video, rows, result, output, *, confirmed=False):
     if output.suffix.lower() != ".mp4" or output.exists():
         raise ValueError("Choose a new MP4 path")
+    if confirmed and "confirmed" not in result:
+        raise ValueError("This replay has no live decisions. Omit --confirmed")
     header = result["source"]
     stride = header["stride"]
     output.parent.mkdir(exist_ok=True, parents=True)
@@ -84,6 +88,9 @@ def movie(video, rows, result, output, *, confirmed=False):
         if rescan:
             draw.text((1156, 335), "Tracking paused", font=title, fill="#FFC174", anchor="mm")
             draw.text((1156, 385), "Scan all six faces again", font=body, fill=TEXT, anchor="mm")
+        elif status == "skipped":
+            draw.text((1156, 335), "Frame skipped", font=title, fill="#FFC174", anchor="mm")
+            draw.text((1156, 385), "Waiting for aligned layers", font=body, fill=MUTED, anchor="mm")
         elif status == "lost":
             draw.text((1156, 335), "View lost", font=title, fill="#FFC174", anchor="mm")
             draw.text((1156, 385), "Waiting for clearer faces", font=body, fill=MUTED, anchor="mm")

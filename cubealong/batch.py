@@ -96,11 +96,10 @@ def confirmation_score(result, actual, labeled, timed):
     return report
 
 
-def evaluate(result, reference):
-    """Only this step opens sensor labels. Never feed scores back into tracking."""
+def reference_moves(result, reference):
+    """Validate the reference and apply one cutoff to both offline decoders."""
     header = result["source"]
     fps = header["fps"]
-    predicted = result["turns"]
     labeled = reference["moves"]
     timed = "clip" in reference
     if timed:
@@ -121,6 +120,15 @@ def evaluate(result, reference):
     if expected is not None and starting_cube(expected) != starting_cube(
             result["scramble"], result.get("scan")):
         raise ValueError("Wrong starting state for reference")
+    return labeled
+
+
+def evaluate(result, reference):
+    """Only this step scores sensor labels. Never feed scores back into tracking."""
+    fps = result["source"]["fps"]
+    predicted = result["turns"]
+    labeled = reference_moves(result, reference)
+    timed = "clip" in reference
     actual = [row["move"] for row in labeled]
     guesses = [row["move"] for row in predicted]
     report = dict(predicted=len(guesses), reference=len(actual),
@@ -157,6 +165,8 @@ def main():
     run = commands.add_parser("track", help="Estimate camera orientation and reconstruct moves")
     run.add_argument("grids", type=Path)
     run.add_argument("output", type=Path)
+    run.add_argument("--retry-alignment", type=Path, metavar="VIDEO",
+                     help="Compare a second pass using the alignment model (offline output only)")
     start = run.add_mutually_exclusive_group(required=True)
     start.add_argument("--scramble", help="Quoted move sequence, empty for solved")
     start.add_argument("--start-file", type=Path, help="Cubed Data V1 scramble.json")
@@ -181,6 +191,10 @@ def main():
                 raise ValueError("Expected six faces in the scan file")
             header, rows = load_grids(args.grids)
             result = decode(header, rows, scramble, scan)
+            if args.retry_alignment:
+                from .alignment import retry, scores
+                result = retry(result, rows, scores(args.retry_alignment, header))
+                print(json.dumps(result["alignment_retry"]))
             with args.output.open("x") as dest:
                 json.dump(result, dest)
             print(" ".join(event["move"] for event in result["turns"]))

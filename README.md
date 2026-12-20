@@ -2,7 +2,7 @@
 
 CubeAlong aims to help a beginner solve an ordinary 3×3 cube with a phone or webcam. The goal is a free tool with a 3D view aligned to the player, a guided solve mode and a learning mode that gradually reduces hints.
 
-Start with the camera-only reconstruction below. Separate tools let you inspect raw color detection against a sensor reference or replay synthetic turns from controlled angles. Live camera use and lessons are still ahead.
+Start with the camera-only reconstruction below. Separate tools let you inspect raw color detection against a sensor reference or replay synthetic turns from controlled angles. A [local webcam check](#check-a-webcam-locally) is available for a solved cube. Lessons and automatic face scanning are still ahead. See the [tracker comparison](COMPARISON.md) for optional offline decoders and their limits.
 
 ## Perspective grids and pose
 
@@ -19,6 +19,18 @@ PYTHONPATH=. .venv/bin/python tests/check_grids.py
 ```
 
 On six previously annotated frames the fitted cells correctly labeled 26/30 sticker points and left four unreadable. Five of six hand points landed outside any readable cell. A cell's majority color can cover an occluding fingertip. This small regression check uses the same recording family as the detector and does not measure generalization.
+
+## Check a webcam locally
+
+After installing tracking dependencies and downloading the face model, run the probe on a desktop with Tk and Pillow's ImageTk support. For the CUDA setup below, use `local-data/gpu/bin/python` in place of `.venv/bin/python` and add `--cuda`.
+
+```bash
+.venv/bin/python -m cubealong.probe --device 0
+```
+
+The camera stays off until you click **Start camera**. The preview uses the middle of the camera image, without mirroring. Center a solved cube and tilt it until two or three faces are visible. Wait for **Grip found**, turn one face a quarter turn, pause, then turn it back. Cover the cube for a second and reveal it again. Compare the dots and turns against what you actually did. Hollow circles mean unreadable stickers. The test assumes a solved start and cannot verify hidden stickers. Restart from solved if it loses the state.
+
+**Stop camera** releases the device. Escape closes the window. Only decision counts and turn names go to the terminal. The probe has no video or audio recording, network upload or saved calibration. It tests visibility, turns and recovery. The player-facing 3D coach is still ahead.
 
 ## Reconstruct a solve from a recording
 
@@ -63,7 +75,7 @@ The validator checks all 54 stickers, fixed centers, color counts, unique pieces
 
 The tracker considers 24 grips and up to 500 distinct cube states. At each observation it tries no change and the 18 outer turns for each hypothesis. It never receives a lesson prompt, sensor motion or a desired ending. The default `--profile auto` uses the last 24 samples of sticker hues to choose standard or cool lighting. A cool cast can shift yellow toward green and give white a cyan tint. These are two preset profiles. They can still fail under glare or unfamiliar lighting. Override with `--profile standard` or `--profile cool`.
 
-The JSON separates visible agreement (`status`), provisional histories (`leader`), the final offline reconstruction (`turns`) and decisions made at the time (`confirmed`). Each confirmation includes the estimated onset frame and the frame when enough evidence arrived (`confirmed_at`). The tracker requires repeated consistent multi-face readings, at least ten visible stickers, a stable proposal for at least 65 ms and agreement among close alternatives. It combines same-face turns accepted together into their net effect. Previously confirmed turns remain in the record.
+The JSON separates visible agreement (`status`), provisional histories (`leader`), the final offline reconstruction (`turns`) and decisions made at the time (`confirmed`). Each confirmation includes the estimated onset frame and the frame when enough evidence arrived (`confirmed_at`). The tracker requires repeated consistent multi-face readings, at least ten visible stickers, a stable proposal for at least 65 ms and agreement among close alternatives. It combines same-face turns accepted together into their net effect. Previously confirmed turns remain in the record. After 1.5 seconds an unresolved turn needs a recent consistent multi-face view to keep waiting. It expires at three seconds even if the view stays clear.
 
 | Decision | Meaning |
 | --- | --- |
@@ -94,19 +106,19 @@ Run `bash scripts/fetch-samples.sh --extra` for the cool-light clip and `bash sc
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `bef12b32` frame-indexed | 91 | 0 / 0 | 91 | 91 | none |
 | `079b18ce` fast | 120 | 4 / 0 | 112 | 120 | none |
-| `140952b1` cool | 58 | 4 / 0 | 25 | 29 | 2164 |
+| `140952b1` cool | 58 | 4 / 0 | 54 | 58 | none |
 | `1d33e099` filmed scramble | 138 | 57 / 37 | 16 | 17 | 1600 |
 | `28e5042e` | 78 | 14 / 4 | 0 | 0 | 596 |
-| `2a1a7ff7` | 66 | 4 / 0 | 24 | 27 | 1776 |
+| `2a1a7ff7` | 66 | 4 / 0 | 63 | 66 | none |
 | `3ba5ddae` | 88 | 69 / 61 | 3 | 3 | 652 |
 
-Raw edits count insertions, deletions and substitutions. Reduced edits combine consecutive same-face turns modulo four. Coverage checks the cumulative history after each decision against progressively longer reference prefixes under the same reduction. This allows two quarter turns to match one half turn and can hide a turn and its inverse. The score also lists unmatched decision frames. All emitted groups passed that check on these runs. **Five clips required a rescan.** Only the first clip has frame labels. All other scores use order and an approximate session cutoff at video duration.
+Raw edits count insertions, deletions and substitutions. Reduced edits combine consecutive same-face turns modulo four. Coverage checks the cumulative history after each decision against progressively longer reference prefixes under the same reduction. This allows two quarter turns to match one half turn and can hide a turn and its inverse. The score also lists unmatched decision frames. All emitted groups passed that check on these runs. **Three of seven clips required a rescan.** Two others recovered when the timeout began taking recent clear observations into account. Only the first clip has frame labels. All other scores use order and an approximate session cutoff at video duration.
 
 On the frame-indexed clip, 91/91 confirmed moves matched once each, with zero extras. Estimated onsets had to land within 67 ms before to 300 ms after their corresponding labels. The median onset offset was 58 ms. Confirmation arrived a median **208 ms** after labeled onset, with a 900 ms 95th percentile and 1,275 ms maximum. These are video times. Real camera and display latency remains unmeasured.
 
 Run `PYTHONPATH=. .venv/bin/python tests/check_recovery.py "$run/gpu.jsonl"` for nine independent 333 ms covers at five-second intervals in that clip. The first ready state within two seconds of uncovering matched all 54 stickers in 9/9 trials. The check marks decisions near a turn as inconclusive. These trials reuse recorded grid measurements and simulate missing tracking input.
 
-The first three clips informed development. Initial runs on `1d33` and `28e5` exposed a wrong confirmation before a history conflict and a long backlog of moves. They informed the rescan limits and white detection. The last two clips were evaluated separately and both paused early. All recordings share one solver and recording setup family. Reliability on other people, cameras and ordinary cubes remains open.
+The first three clips informed development. Initial runs on `1d33` and `28e5` exposed a wrong confirmation before a history conflict and a long backlog of moves. They informed the rescan limits and white detection. The last two clips both paused early on first evaluation. They subsequently informed the [recovery comparison](COMPARISON.md). All recordings share one solver and recording setup family. Reliability on other people, cameras and ordinary cubes remains open.
 
 ## Watch the sensor-reference experiment
 

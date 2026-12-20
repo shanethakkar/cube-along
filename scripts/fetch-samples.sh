@@ -24,6 +24,18 @@ fetch_sample() {
 }
 
 fetch_sample 8f366f4c03f327aff08836922c0c35dc44ca744303f96c36c46c53a43b969147 LICENSES/DATASET.md
+if [[ "${1:-}" == --comparison ]]; then
+  fetch_sample 2d84224fe958ef575a34d7a6a01fa00f240598ffef06a6f05e0f252d5bcb3e0b "captures/4477f86709fd40da99b309b473cd6e4e/cube_session.json"
+  fetch_sample 99022351704f0cb06f0c8a69583e4c4dd2c6b8631d94c206c9d187b252da762e "captures/4477f86709fd40da99b309b473cd6e4e/rights_record.json"
+  fetch_sample 3f5864eb0eef03270e163fcc317f8f41ef3de47b9b89872c4e4abfaaa08efc13 "captures/4477f86709fd40da99b309b473cd6e4e/scramble.json"
+  fetch_sample 4d1905c9c63b1bbcde58ab040d36639cd08c07a1bdfdd4af4b6bf84145462aba "captures/4477f86709fd40da99b309b473cd6e4e/video.mp4"
+  fetch_sample 4191621dac7992aa0d290709cccccf2fcde4d59693cffe69d70c4b6042c2ec85 "captures/49904e3848a940fe8016673e001260b8/cube_session.json"
+  fetch_sample 367f73e9c98d223eaf81d38ee59d874c1dc5f55cf1f2d5385e3759b8b3450e7e "captures/49904e3848a940fe8016673e001260b8/rights_record.json"
+  fetch_sample ae6f337889f95d715b897c817ee27b591328c0c2648e4d6e6c6150800e1eff48 "captures/49904e3848a940fe8016673e001260b8/scramble.json"
+  fetch_sample bdda876555797590c8034875955ef4c54dcb5b1f56ab0bd396a0387dde2b42b7 "captures/49904e3848a940fe8016673e001260b8/video.mp4"
+  exit 0
+fi
+
 if [[ "${1:-}" == --holdout ]]; then
   fetch_sample 8a699aa0e44746168bce8f483fd59ec813c25807f000e3bef8c2df43aad87c7b "captures/1d33e099c06c4558a4bdb2514587079c/cube_session.json"
   fetch_sample f8dd8b40c59afcc675a92c5c8ab234fc94279be8d112c2a3b7c518c8f6eb86a5 "captures/1d33e099c06c4558a4bdb2514587079c/rights_record.json"

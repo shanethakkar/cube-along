@@ -179,6 +179,7 @@ class Confirmations:
         self.rescan = False
         self.hold_until = 0
         self.last_clear = None
+        self.last_consistent = None
         self.clear_frames = 0
 
     def update(self, beam, sample):
@@ -194,17 +195,22 @@ class Confirmations:
             self.last_clear = ms
         if moves[:len(self.committed)] != self.committed:
             self.rescan = True
-        # After prolonged uncertainty, never announce a backlog of unverified
-        # moves. A fresh scan can re-establish the state without that history.
+        # An unresolved proposal can be old while new evidence is arriving.
+        # Allow bounded recovery only if a clear view already preceded this
+        # sample. A first glimpse after a long cover cannot grant itself time.
         if len(path) > len(self.committed):
             oldest_frame = path[len(self.committed)][0]
-            if ms - self.last_clear > 2500 or sample["frame"] - oldest_frame > 1.5*self.fps:
+            age = (sample["frame"] - oldest_frame)*1000/self.fps
+            recent = self.last_consistent is not None and ms - self.last_consistent <= 500
+            if ms - self.last_clear > 2500 or age > 3000 or (age > 1500 and not recent):
                 self.rescan = True
         if self.rescan:
             return "rescan"
         # Require more than one face worth of measured colors. Sparse views
         # sometimes favor a false turn even across repeated samples.
         reliable = sample["status"] == "tracked" and sample["visible"] > 9
+        if reliable:
+            self.last_consistent = ms
         if sample.get("grip_jump") and sample["conflicts"] >= 5:
             self.hold_until = ms + 250
         if sample["status"] == "lost" or ms < self.hold_until:

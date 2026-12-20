@@ -14,3 +14,17 @@ if [[ ! -e face-pose.onnx ]]; then
   mv -n "$tmp" face-pose.onnx
 fi
 printf '%s  face-pose.onnx\n' "$digest" | sha256sum -c -
+
+if [[ "${1:-}" == --alignment ]]; then
+  # Extract only the optional classifier from the pinned upstream runtime.
+  digest=e314ed3e89f5535634618a0b40b0c2fe733dd2fd188d3daa2ab9206726dacf96
+  if [[ ! -e alignment-v7.onnx ]]; then
+    tmp=$(mktemp .model.XXXXXXXX)
+    trap 'if [[ -f "$tmp" ]]; then unlink "$tmp"; fi' EXIT
+    curl -fsSL --retry 2 https://github.com/KingBobJoeIV/cubed-core/releases/download/v1.1.0/camera-tracker-v1-runtime.tar.gz |
+      tar -xzO camera-tracker-v1-runtime/artifacts/alignment-classifier.onnx > "$tmp"
+    printf '%s  %s\n' "$digest" "$tmp" | sha256sum -c -
+    mv -n "$tmp" alignment-v7.onnx
+  fi
+  printf '%s  alignment-v7.onnx\n' "$digest" | sha256sum -c -
+fi

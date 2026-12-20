@@ -241,3 +241,37 @@ class DecisionTests(unittest.TestCase):
         for frame in range(6, 10):
             gate.update(beam, dict(frame=frame, status="tracked", visible=12))
         self.assertEqual(gate.events, [dict(frame=1, move="R2", confirmed_at=8)])
+
+    def test_recent_clear_view_allows_bounded_recovery(self):
+        gate = Confirmations(30)
+        beam = MoveBeam(initial_state([]))
+        beam.paths = [((0, "R"),), ()]
+        beam.costs = [0, 1]
+        for frame in range(46):
+            gate.update(beam, dict(frame=frame, status="tracked", visible=12))
+        self.assertFalse(gate.events)
+        beam.costs = [0, 7]
+        for frame in (46, 47):
+            status = gate.update(beam, dict(frame=frame, status="tracked", visible=12))
+        self.assertEqual(status, "ready")
+        self.assertEqual(gate.events, [dict(frame=0, move="R", confirmed_at=47)])
+
+    def test_close_alternatives_cannot_extend_recovery_indefinitely(self):
+        gate = Confirmations(30)
+        beam = MoveBeam(initial_state([]))
+        beam.paths = [((0, "R"),), ()]
+        beam.costs = [0, 1]
+        for frame in range(92):
+            status = gate.update(beam, dict(frame=frame, status="tracked", visible=12))
+        self.assertEqual(status, "rescan")
+        self.assertFalse(gate.events)
+
+    def test_recent_sparse_or_conflicting_views_cannot_extend_recovery(self):
+        for status, visible in (("tracked", 8), ("uncertain", 17)):
+            gate = Confirmations(30)
+            beam = MoveBeam(initial_state([]))
+            beam.paths = [((0, "R"),)]
+            for frame in range(47):
+                decision = gate.update(beam, dict(frame=frame, status=status, visible=visible))
+            self.assertEqual(decision, "rescan")
+            self.assertFalse(gate.events)

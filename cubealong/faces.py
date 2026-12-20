@@ -145,8 +145,12 @@ def read_grids(image, detections, lighting=None):
 class GridReader:
     def __init__(self, profile="auto", cuda=False):
         self.detect = Detector(cuda=cuda)
-        self.lighting = Lighting() if profile == "auto" else None
-        self.cool = profile == "cool"
+        self.profile = profile
+        self.reset_lighting()
+
+    def reset_lighting(self):
+        self.lighting = Lighting() if self.profile == "auto" else None
+        self.cool = self.profile == "cool"
 
     def __call__(self, image):
         faces = read_grids(image, self.detect(image), self.lighting)
