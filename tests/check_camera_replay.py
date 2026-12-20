@@ -44,7 +44,8 @@ def extract(cache, clip, *, cuda=False):
         video.release()
 
 
-def measure(cache, output, clip, *, preset=False, bridge=False, estimate=False):
+def measure(cache, output, clip, *, preset=False, bridge=False, estimate=False,
+            learned=None, replace_grids=False):
     # The recording has no scan. Use the color examples from a different
     # clip. No turn information enters the detector or the color reader.
     lighting = Lighting() if preset else None
@@ -67,6 +68,8 @@ def measure(cache, output, clip, *, preset=False, bridge=False, estimate=False):
                 header["bridge"] = True
             if estimate:
                 header["estimate"] = True
+            if learned:
+                header["perception"] = "grids" if replace_grids else "supplement"
             print(json.dumps(header), file=dest)
             for i in range(header["frames"]):
                 if not video.grab():
@@ -80,7 +83,14 @@ def measure(cache, output, clip, *, preset=False, bridge=False, estimate=False):
                 image = letterbox(raw)
                 ms = 1000*i/header["fps"]
                 if estimate:
+                    if learned:
+                        proposals, prob = learned.predict(image)
+                        if replace_grids:
+                            detected = proposals
                     faces = cube_grids(ms, image, detected, calibrated, memory)
+                    if learned and not replace_grids:
+                        from cubealong.perception import supplement
+                        faces = supplement(faces, prob, image.shape)
                 else:
                     faces = read_grids(image, detected, lighting, palette=calibrated)
                     if lighting and lighting.finish_frame():
@@ -112,11 +122,22 @@ if __name__ == "__main__":
     parser.add_argument("--cuda", action="store_true")
     parser.add_argument("--bridge", action="store_true", help="Remeasure temporarily missing adjacent sides")
     parser.add_argument("--estimate", action="store_true", help="Use the live estimator's geometry and visibility checks")
+    parser.add_argument("--learned", type=Path, help="Test supplementary synthetic color estimates")
+    parser.add_argument("--replace-grids", action="store_true", help="Test learned corners alone")
     args = parser.parse_args()
+    if args.replace_grids and not args.learned:
+        parser.error("--replace-grids requires --learned")
+    if args.learned and not args.estimate:
+        parser.error("--learned requires --estimate")
     if (args.bridge or args.estimate) and args.preset:
         parser.error("--bridge and --estimate require calibrated colors")
     if not args.cache.exists():
         extract(args.cache, args.clip, cuda=args.cuda)
-    measure(args.cache, args.output, args.clip, preset=args.preset, bridge=args.bridge, estimate=args.estimate)
+    learned = None
+    if args.learned:
+        from cubealong.perception import LearnedReader
+        learned = LearnedReader(args.learned, "cuda" if args.cuda else "cpu")
+    measure(args.cache, args.output, args.clip, preset=args.preset, bridge=args.bridge, estimate=args.estimate,
+            learned=learned, replace_grids=args.replace_grids)
     if not args.estimate and args.clip.resolve() == CLIP.resolve():
         check(args.output, temporal=args.bridge)

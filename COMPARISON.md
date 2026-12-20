@@ -443,3 +443,38 @@ The offline view check tries the portrait crop and a scaled full frame. If both 
 Most of the gain came from one demonstration. The overhead sample still has no direct views. Extra crops cost up to two more detector passes and can include background objects. These videos have no synchronized reference here. A fit alone cannot tell us whether the cube state was correct.
 
 Use the [replay commands](README.md#check-a-webcam-locally) with the seven original files under `local-data/views/`. For the reported GPU measurements use the CUDA environment and add `--cuda` to `check_camera_replay.py` and `check_views.py`. For a version comparison, reuse the same corner caches and write new measurement files for each version. Run `tests/check_angles.py --estimate --seed 71` and repeat with seed 2026 for lighting.
+
+## Synthetic perception
+
+### What the research suggests
+
+- [Domain randomization](https://arxiv.org/abs/1703.06907) and [DOPE](https://arxiv.org/abs/1809.10790) show how changing lights, clutter, materials and viewpoint can help simulated training transfer to physical objects. DOPE also used photorealistic scenes. Our procedural renders are simpler, particularly around fingers.
+- [PVNet](https://arxiv.org/abs/1812.11788) uses votes from visible pixels to locate keypoints under occlusion. We tested a smaller variant of that idea. Nearby locations predict four corner offsets. Their starting corner can differ, but the winding must agree.
+- [CAPTRA](https://arxiv.org/abs/2104.03437) tracks individual rigid parts of articulated objects using point clouds. Our camera supplies RGB only. We keep a separate rigid grip and outer-layer motion estimate, and avoid assigning flat grids to broken planes during synthetic twists.
+- [OpenAI's robot-hand study, section 7](https://arxiv.org/pdf/1910.07113#page=16) used three cameras and discusses how symmetry limits single-frame inference. The network here sees one frame. It predicts visible colors and corners. The existing temporal tracker still has to resolve the layout, intervening moves and grip.
+
+### Experiment
+
+The 447,152-parameter network has separate outputs for seven pixel classes (six colors and background), face centers and corner offsets. Each 160 × 160 training scene starts with legal turns or a solved cube. The renderer varies orientation, scale, crop, sticker insets, plastic colors, occlusion, blur, highlights, compression and illumination. Some scenes have no cube. The occluders approximate fingers, with no anatomical hand model. The generator masks hidden stickers. It supplies corner labels only for sufficiently visible, intact faces.
+
+The first prototype drew faces on hands and clothing. We added textured distractors, grouped finger shapes and compression, and removed a texture difference that could leak the foreground mask. We corrected face visibility to stay fixed under image cropping. The final run used 7,000 batches of 32 scenes with seeds 71,000 through 294,999. The recordings were used to diagnose failures and compare designs. They are development data, and none supplied training pixels. The scripts and commands are in the [training guide](README.md#train-and-evaluate-the-experimental-reader).
+
+### Transfer results
+
+On 512 new simulated scenes (seeds 0–511), 662,448 of 714,412 visible sticker pixels received the correct color at the sampled resolution. Of the 733,787 pixels called a sticker, 90.3% had the right color. A 0.6 cutoff allows abstention. We matched 506 of 991 proposed grids against 861 targets. The scorer matches each target at most once and allows a root mean square corner error up to 10% of the square root of its area. Real backgrounds, skin and narrow faces can still attract false corners.
+
+In a separate 20-turn animation, exact projected grids and learned grids both produced the full move history. The existing detector reached 19 turns. The test uses an independent projection, a black background, known colors, pauses, two grip changes, an undo and an unfinished twist that reverses. The exact-grid control supplies no corners during partial twists. No variant receives the move sequence. This is a controlled diagnostic with no hands.
+
+On the [seven other camera views](#turn-previews-and-camera-coverage), with the same portrait crop, the existing detector produced 149 geometric fits and 27 direct views in 280 frames. Learned corners produced 165 fits and 24 direct views. Extra fits can include false grids. On the 30 marked sticker points from `079b18ce`, the existing detector and color reader scored 26 correct and four unknown. Changing the corners alone yielded 18 correct, one wrong and 11 unknown. Raw color predictions at the supplied coordinates yielded 28 correct, one wrong and one unknown. Supplying the point coordinates bypasses localization. It cannot establish that the network placed a sticker on the correct face.
+
+Here are the final layout scores on `bef12b32` after independent known starts. The first two runs share the same calibrated color reader. The last run fills unknown noncenter stickers on directly observed grids only. It requires high average network confidence across a patch and rejects rival votes, poorly visible patches and inferred whites.
+
+| Reader | Single turns | Pairs | Triples |
+| --- | ---: | ---: | ---: |
+| Existing detector | 21/26 | 14/22 | 13/24 |
+| Learned corners | 11/26 | 8/22 | 8/24 |
+| Existing detector plus supplementary colors | 21/26 | 14/22 | 14/24 |
+
+The extra triple recovered the layout. Exact histories stayed at 21, 13 and 10. The uninterrupted replay failed to acquire the starting grip. The [nine continuous recordings](#reproduce-continuous-sequence-checks) showed the risk of additional votes. Initially one of 41 updates failed the reference check on `0565`. Withholding new white labels removed that error on the same development data. We replayed the cached measurements with those labels and votes restored to their original values. Both readers then matched 41 updates and reached the same last verified turn in each clip. The extra colors recovered more intervening moves on `4477`, reducing its gaps from three to two. No continuous solve finished. This is a reason to keep the experiment offline until we have independent validation.
+
+To repeat the nine-clip comparison, keep the cached corners from the continuous tests. For each clip, rerun `tests/check_camera_replay.py` in the training environment with the same cache, a fresh output file, `--clip "$clip" --estimate --learned "$model" --cuda`, then run `tests/check_stream.py` on that output with `--estimate`. For the reported results we used GPU-extracted baseline corners for the video replays and the seven views. The 20-turn control uses CPU baseline inference.

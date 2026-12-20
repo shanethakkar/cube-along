@@ -50,7 +50,9 @@ def video(capture):
         yield capture.get(cv2.CAP_PROP_POS_MSEC), image
 
 
-def measure(samples):
+def measure(samples, learned=None):
+    if learned is not None:
+        from cubealong.perception import supplement
     tracker, model = StateTracker(), CubeView()
     counts = Counter()
     moves = []
@@ -62,6 +64,12 @@ def measure(samples):
         faces = measured_faces(row)
         if image is not None:
             faces = screen(image, faces)
+            if learned is not None and any("?" in f.stickers and not f.projected for f in faces):
+                _, prob = learned.predict(image)
+                filled = supplement(faces, prob, image.shape)
+                counts["added_labels"] += sum(a.stickers.count("?")-b.stickers.count("?")
+                                              for a, b in zip(faces, filled))
+                faces = filled
         flow = Flow(**row["flow"]) if row["flow"] else None
         start = len(tracker.moves)
         result = tracker.step(ms, faces, flow)
@@ -89,13 +97,19 @@ if __name__ == "__main__":
     parser.add_argument("recording", type=Path)
     parser.add_argument("--rescreen", action="store_true",
                         help="Estimate occlusion from the video for legacy measurements")
+    parser.add_argument("--learned", type=Path, help="Also try filling missing colors from the video")
+    parser.add_argument("--cuda", action="store_true", help="Use CUDA for PyTorch")
     args = parser.parse_args()
+    learned = None
+    if args.learned:
+        from cubealong.perception import LearnedReader
+        learned = LearnedReader(args.learned, "cuda" if args.cuda else "cpu")
     with (args.recording/"frames.jsonl").open() as stream:
         rows = map(json.loads, stream)
-        if args.rescreen:
+        if args.rescreen or learned is not None:
             capture = cv2.VideoCapture(str(args.recording/"camera.mp4"))
             try:
-                report = measure(align(rows, video(capture)))
+                report = measure(align(rows, video(capture)), learned)
             finally:
                 capture.release()
         else:

@@ -166,6 +166,44 @@ PYTHONPATH=. .venv/bin/python tests/check_angles.py --seed 2026
 PYTHONPATH=. .venv/bin/python tests/check_interrupted.py
 ```
 
+## Train and evaluate the experimental reader
+
+The [synthetic perception comparison](COMPARISON.md#synthetic-perception) tests two ideas separately. A small network can propose face corners, or it can fill missing color labels inside directly measured grids. Both options are offline experiments. The webcam probe keeps the original reader. Training creates scenes in memory and writes only model checkpoints. It never reads recordings or opens a camera.
+
+For local training use a separate Python 3.14 environment. These commands assume a compatible NVIDIA GPU. The reference run used PyTorch 2.10.0 with CUDA 12.8. Install the [tracking setup](#perspective-grids-and-pose) first for the replay files, face detector and baseline CPU environment.
+
+```bash
+python3 -m venv local-data/training
+py=local-data/training/bin/python
+"$py" -m pip install torch==2.10.0 --index-url https://download.pytorch.org/whl/cu128
+"$py" -m pip install -r requirements-training.txt
+export PYTHONPATH=. OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=2 OPENCV_FOR_THREADS_NUM=1
+run=$(mktemp -d local-data/synthetic.XXXXXXXX)
+"$py" -m cubealong.train "$run/weights"
+model="$run/weights/7000.pt"
+"$py" -m unittest discover -s tests
+"$py" tests/check_perception.py "$model" --cuda
+"$py" tests/check_sequence.py "$model" --cuda
+```
+
+For a CPU smoke test, install the requirements with the CPU build of PyTorch and run `"$py" -m cubealong.train "$run/smoke" --device cpu --steps 2 --batch 2 --workers 0`. The tiny run checks the training pipeline only. Checkpoints include the training seed range. The default evaluation refuses to score overlapping seeds. CUDA runs can vary.
+
+To sample 40 frames per local video, pass video paths directly after the checkpoint in `check_perception.py`. Optional `--marks path.json` supplies a list of `[video_path, frame_index, [[x,y,label], ...]]` entries for those sampled frames. Use zero-based indices and coordinates in the 432 × 768 portrait crop. Labels are fixed-center letters, with an empty string for a hand. Keep the videos and annotations under ignored paths. The tool prints aggregate counts.
+
+Compare all three variants against the same frame-indexed recording. In these commands the existing detector runs once on CPU. To reuse GPU-extracted corners, run the first replay with the existing CUDA tracking environment and `--cuda`. On subsequent passes with that cache, `--cuda` enables PyTorch inference.
+
+```bash
+.venv/bin/python tests/check_camera_replay.py "$run/corners" "$run/base.jsonl" --estimate
+"$py" tests/check_camera_replay.py "$run/corners" "$run/color.jsonl" --estimate --learned "$model" --cuda
+"$py" tests/check_camera_replay.py "$run/corners" "$run/pose.jsonl" --estimate --learned "$model" --replace-grids --cuda
+for variant in base color pose; do
+  .venv/bin/python tests/check_state.py "$run/$variant.jsonl"
+  .venv/bin/python tests/check_stream.py local-data/cubed-v1/captures/bef12b32* "$run/$variant.jsonl" --estimate
+done
+```
+
+For a private recording with logged measurements, run `"$py" tests/check_tracking.py "$recording" --rescreen` and repeat with `--learned "$model" --cuda`. Both commands use the recorded corners and match video frames to the log. Compare the timings and moves. These recordings have no independent move labels.
+
 ## Reconstruct a solve from a recording
 
 Use the setup above, Python 3.14 and FFmpeg with libx264. Provide a starting scramble or six oriented face grids using the standard sticker color scheme. It estimates the cube's orientation relative to the **camera**. Player-view calibration is future work. The live scan stays in memory for that camera session.
