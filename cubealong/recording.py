@@ -42,6 +42,8 @@ class Recording:
         self.encoder.stdin.write(image.tobytes())
         row = dict(frame=self.frames, sync="index", ms=ms-self.first, phase=phase, view=sample["view"],
                    decision=sample["decision"], estimates=moves)
+        if "layer_preview" in sample:
+            row["layer_preview"] = sample["layer_preview"]
         if "layout" in sample:
             row.update(layout=sample["layout"], grip=sample["grip"], history_gap=sample["history_gap"],
                        recovered_layout=sample.get("recovered_layout", False))

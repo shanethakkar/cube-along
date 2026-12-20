@@ -123,6 +123,7 @@ class CubeView:
     def __init__(self, state=SOLVED):
         self.state = state
         self.preview = None
+        self.layer = None
         self.rotation = self.grip = self.seen = None
         self.partial = False
         self.outlines = {}
@@ -220,13 +221,19 @@ class CubeView:
         added = moves[len(self.history):]
         if added:
             self.animation.clear()
+            start = ms
+            if len(added) == 1 and self.layer and self.layer[0] == added[0]:
+                # Invert the animation's smoothstep to finish from the measured angle.
+                t = .5 - np.sin(np.arcsin(1-2*self.layer[1])/3)
+                start -= round(165*t)
+            self.layer = None
             grip = self.grip if self.seen is not None and ms-self.seen <= 350 else None
             # A burst of late confirmations should not leave the display
             # a second behind the hands. Catch up to the last two turns.
             for i, move in enumerate(added):
                 self.history.append(describe(move, grip))
                 if i >= len(added)-2:
-                    self.animation.append((ms+165*len(self.animation), self.state, move))
+                    self.animation.append((start+165*len(self.animation), self.state, move))
                 self.state = moved(self.state, move)
 
     def picture(self, ms, camera=False):
@@ -235,6 +242,8 @@ class CubeView:
         basis = (CAMERA if camera else PRESENTATION @ PLAYER) @ self.rotation
         if self.preview is not None:
             return render(self.preview, basis)
+        if self.layer is not None:
+            return render(self.state, basis, *self.layer)
         for start, state, move in self.animation:
             if ms < start+165:
                 t = max(0, (ms-start)/165)
@@ -298,9 +307,11 @@ class ModelPanel:
         self.photo = ImageTk.PhotoImage(picture)
         self.canvas.itemconfigure(self.image, image=self.photo)
         current = model.seen == ms
-        clear = current and not model.partial and sample["decision"] == "ready"
+        clear = current and not model.partial and model.layer is None and sample["decision"] == "ready"
         if sample["decision"] == "rescan":
             status = "State unclear · rescan"
+        elif model.layer is not None:
+            status = "Tentative turn" if current else "Tentative turn · grip held"
         elif not current:
             status = "Holding last grip"
         elif model.preview is not None:
@@ -324,6 +335,8 @@ class ModelPanel:
             detail = "The stickers match. The move order is unclear."
         elif model.preview is not None:
             detail = layout_hint(sample)
+        elif model.layer is not None:
+            detail = f"Following the {NAMES[model.layer[0][0]]} layer. Waiting for stickers to confirm."
         elif sample.get("changed_face") and sample["decision"] == "uncertain":
             detail = change_hint(sample["changed_face"])
         self.canvas.itemconfigure(self.detail, text=detail)

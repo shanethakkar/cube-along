@@ -96,17 +96,37 @@ class Palette:
         # correction back into the calibrated palette.
         neutral = (labels == ORDER.index("U")).mean(axis=1) >= .85
         unclear = labels == len(ORDER)
-        if neutral.sum() >= 2 and unclear.any():
+        # One bright, uniform patch can also reveal blue lighting. Keep
+        # the stricter two-patch requirement for skin-like warm casts.
+        if neutral.any() and unclear.any():
             whites = np.median(pixels[neutral], axis=1)
             chroma = whites / np.maximum(whites.mean(axis=1, keepdims=True), 1)
-            if whites.min() > 95 and np.ptp(chroma, axis=0).max() < .09:
+            clean = (len(whites) >= 2 or
+                     (whites.min() > 145 and whites[0, 0] > 1.12*whites[0, 2]
+                      and pixels[neutral].std(axis=1).max() < 13))
+            if clean and whites.min() > 95 and np.ptp(chroma, axis=0).max() < .09:
                 gain = self.white/self.white.mean() / chroma.mean(axis=0)
                 if np.max(abs(gain-1)) > .07:
+                    if len(whites) == 1:
+                        unclear[4] = False
                     adjusted = np.clip(pixels[unclear]*np.clip(gain, .8, 1.25), 0, 255)
-                    labels[unclear] = self.classify(adjusted)
+                    if adjusted.size:
+                        labels[unclear] = self.classify(adjusted)
         counts = np.bincount((labels + 7*np.arange(9)[:, None]).ravel(), minlength=63)
         counts = counts.reshape(9, 7)[:, :6]
-        stickers = "".join(ORDER[row.argmax()] if row.max() >= 87 else "?" for row in counts)
+        best = counts.argmax(axis=1)
+        strength = counts.max(axis=1)
+        accepted = strength >= 87
+        # Look for two intact quadrants beside a shadow or finger. Keep
+        # the original pixel fractions, so partial reads carry less weight.
+        partial = (strength >= 58) & ~accepted & (counts.sum(axis=1)-strength <= 4)
+        partial[4] = False  # grip needs a reliable center rim
+        for i in np.flatnonzero(partial):
+            if ORDER[best[i]] in "RLU":
+                continue  # a fingertip can mimic a warm or neutral patch
+            blocks = (labels[i] == best[i]).reshape(2, 6, 2, 6).sum(axis=(1, 3))
+            accepted[i] = (blocks >= 27).sum() >= 2
+        stickers = "".join(ORDER[j] if ok else "?" for j, ok in zip(best, accepted))
         return stickers, counts / labels.shape[1]
 
 

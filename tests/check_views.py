@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 
 from cubealong.faces import Detector, read_grids
+from cubealong.framing import detail_view
 from cubealong.probe import center_view
 from cubealong.review import letterbox
 from cubealong.settled import observation
@@ -40,17 +41,32 @@ def frames(path):
         video.release()
 
 
+def coverage(image, detector):
+    detections = detector(image)
+    faces = read_grids(image, detections)
+    sample, _, fits = observation(faces)
+    return dict(samples=1, detected=int(bool(detections)), fitted=int(sample["faces"] > 0),
+                two_centers=int(len(fits) == 1 and sample["visible"] >= 10))
+
+
+def rank(metrics):
+    return metrics["two_centers"], metrics["fitted"], metrics["detected"]
+
+
 def check(path, detector):
-    totals = {"center": Counter(), "full": Counter()}
+    totals = {key: Counter() for key in ("center", "full", "search")}
     for _, frame in frames(path):
-        for mode, prepare in (("center", center_view), ("full", letterbox)):
-            image = prepare(frame)
-            detections = detector(image)
-            faces = read_grids(image, detections)
-            sample, _, fits = observation(faces)
-            totals[mode].update(samples=1, detected=int(bool(detections)),
-                                fitted=int(sample["faces"] > 0),
-                                two_centers=int(len(fits) == 1 and sample["visible"] >= 10))
+        center = coverage(center_view(frame), detector)
+        totals["center"].update(center)
+        full = coverage(letterbox(frame), detector)
+        totals["full"].update(full)
+        best = max((center, full), key=rank)
+        if not best["two_centers"]:
+            detail = detail_view(frame)
+            if detail is not None:
+                extra = coverage(detail, detector)
+                best = max((best, extra), key=rank)
+        totals["search"].update(best)
     for mode, counts in totals.items():
         print(path.name, mode, dict(counts))
 

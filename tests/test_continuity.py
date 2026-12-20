@@ -30,6 +30,25 @@ def palette():
 
 
 class VisibilityTests(unittest.TestCase):
+    def test_half_covered_sticker_keeps_its_vote_fraction(self):
+        reader = palette()
+        for name in ORDER:
+            frame = image(name*9)
+            frame[264:344, 96:136] = [96, 98, 136]
+            frame[344:424, 176:216] = [96, 98, 136]
+            labels, votes = reader.read(frame, GUIDE)
+            self.assertEqual(labels[0], name if name in "FBD" else "?")
+            self.assertEqual(labels[4], "?")
+            self.assertEqual(votes[0, ORDER.index(name)], .5)
+            frame[264:344, 96:136] = COLORS["R" if name != "R" else "B"][::-1]
+            self.assertEqual(reader.stickers(frame, GUIDE)[0], "?")
+
+    def test_one_cool_white_can_correct_edges_but_cannot_change_grip(self):
+        reader = palette()
+        frame = image("U" + "L"*8, [1.27, 1, .78])
+        self.assertEqual(reader.stickers(frame, GUIDE), "ULLL?LLLL")
+        self.assertEqual(reader.stickers(image("L"*9), GUIDE), "L"*9)
+
     def test_warm_center_needs_obstruction_as_well_as_rival_colors(self):
         frame = image("LLLRRRRRR")
         face = Face(.98, GUIDE, "LLLRR????", np.eye(6)[[3]*3+[1]*6])

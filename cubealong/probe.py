@@ -13,6 +13,7 @@ from .continuity import CubeMemory
 from .estimation import StateTracker, sticker_map
 from .faces import CENTERS, GridReader, project_grid
 from .geometry import COLORS, SOLVED, moved
+from .layers import LayerMotion
 from .model_view import CubeView, ModelPanel, change_hint, layout_hint
 from .motion import Motion
 from .recording import Recording
@@ -142,6 +143,8 @@ class Probe:
         tracker = StateTracker if estimate else TemporalTracker if temporal else SettledTracker
         self.tracker = tracker(scan)
         self.motion = Motion()
+        self.layer_motion = LayerMotion() if estimate else None
+        self.was_clear = False
         self.flow = None
         self.start = read_scan(scan) if scan is not None else SOLVED
         self.model = CubeView(self.start)
@@ -168,6 +171,13 @@ class Probe:
             self.first_pause = ms
         self.counts[decision] += 1
         self.locked = self.tracker.locked
+        layer = None
+        if self.layer_motion is not None:
+            reset = (not self.locked or decision == "rescan" or sample.get("recovered_layout")
+                     or len(self.tracker.moves) != len(self.moves))
+            layer = self.layer_motion.step(ms, image, *self.tracker.observation, reset=reset)
+        if not self.locked or decision == "rescan":
+            self.model.layer = None
         if decision == "rescan":
             self.model.preview = None
             return sample, "State unclear", "Show another angle. If the view still disagrees, restart the check."
@@ -190,6 +200,17 @@ class Probe:
             self.model.preview = (sticker_map(self.tracker.estimate)
                                   if sample["layout"] == "likely" else None)
         self.model.follow(ms, *self.tracker.observation, self.moves, continued=continued)
+        # A clear, unchanged sticker layout vetoes motion from a regrip.
+        recent = self.model.seen is not None and ms-self.model.seen <= 300
+        # A single uncertain direct reading between clear frames is often
+        # a finger sliding over the grid during a change of grip.
+        flicker = self.was_clear and sample.get("grip") == "direct" and decision == "uncertain"
+        self.was_clear = decision == "ready"
+        show = recent and self.model.preview is None and not (self.was_clear or flicker)
+        self.model.layer = layer if show else None
+        if self.model.layer is not None:
+            move, progress = self.model.layer
+            sample["layer_preview"] = dict(move=move, degrees=round(90*progress))
         if self.model.preview is not None:
             self.last_ready = None
             return sample, "Likely layout", layout_hint(sample)

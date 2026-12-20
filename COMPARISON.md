@@ -406,3 +406,40 @@ for id in 4e8d 513b 581d 5dca 0565 4a46 4c13 4477 4990; do
   .venv/bin/python tests/check_stream.py "$clip" "$run/$id.jsonl" --estimate
 done
 ```
+
+## Turn previews and camera coverage
+
+### Motion during a twist
+
+The experimental webcam view fits translation, scale and rotation to tracked sticker patches. It compares that fit with six alternatives, each allowing an outer layer to turn. A preview needs a distinct winner, color support on at least two moving stickers and a recent grip. It expires after 650 ms or a frame gap over 120 ms. The model can finish a matching confirmed turn from the measured angle. Neither the layout search nor move confirmation reads the preview.
+
+We used the frame-indexed recording `bef12b32` at stride four, with the calibrated reader and `--estimate`. Each run of previews in the same direction on the same face counts once, allowing up to 100 ms between sightings. The scorer matches direction and face once in order, from 67 ms before to 300 ms after the labeled onset. The log gives no reference angle.
+
+| Trial | Matching previews | Unmatched previews | Turns without a match |
+| --- | ---: | ---: | ---: |
+| Motion alone, independent of the initial layout | 11 | 0 | 80 |
+| Display, uninterrupted from the scramble | 0 | 0 | 91 |
+| Display, 26 single turns with independent known starts | 5 | 0 | 21 |
+
+The uninterrupted replay never acquired the initial grip. With fresh starts, the estimator confirmed the correct move in 21 of 26 windows. The final layout matched in 14 of 22 pairs and 13 of 24 triples. Counts were unchanged from `aec02ec` on the same corners. These are development checks. A preview can still be wrong or flicker. Synthetic tests separately cover a reversal, rotation of the whole cube, three axes in both directions and a different confirmed turn after a tentative one.
+
+### Color and coverage
+
+In the synthetic cool-light checks, correct colors increased from 776 to 821 of 864 for seed 71 and from 771 to 812 for seed 2026. All other cool-light results were unknown. On the [nine continuous recordings](#reproduce-continuous-sequence-checks), the count of sticker labels across measured grids rose from 119,628 to 122,068. Individual sticker accuracy is unknown. Both versions issued 41 layout updates matching the reference in order. No solve finished. On `4c13` the first grip moved from frame 44 to 136 and neither version confirmed a turn.
+
+The offline view check tries the portrait crop and a scaled full frame. If both lack a direct view it also tries a zoom around a compact group of saturated colors. It ranks results by direct view, geometric fit and detector response, in that order. The live webcam still sees the same portrait crop. Each row uses 40 samples with the [same sampling and fit rules](#other-players-and-camera-angles).
+
+| Original on Wikimedia Commons | Center fits | Search fits | Center direct | Search direct |
+| --- | ---: | ---: | ---: | ---: |
+| [Erik Akkersdijk](https://commons.wikimedia.org/wiki/File:Erik_Akkersdijk_is_solving_a_3%C3%973%C3%973_Rubik%27s_Cube_in_10.50s.ogv) | 4 | 8 | 0 | 0 |
+| [One-handed solve](https://commons.wikimedia.org/wiki/File:Ernesto_Gonaz%C3%A1lez_solving_a_3x3_rubik_cube_with_one_hand.ogv) | 35 | 39 | 5 | 7 |
+| [Petrus method](https://commons.wikimedia.org/wiki/File:Przyk%C5%82adowe_u%C5%82o%C5%BCenie_kostki_Rubika_metod%C4%85_Petrusa.ogv) | 9 | 40 | 0 | 8 |
+| [Ernesto González Alemán](https://commons.wikimedia.org/wiki/File:Rubik_3x3_cube_resolution_by_Ernesto_Gonz%C3%A1lez_Alem%C3%A1n.ogv) | 39 | 39 | 9 | 9 |
+| [Overhead solve](https://commons.wikimedia.org/wiki/File:Solving_Rubik%27s_Cube.webm) | 0 | 3 | 0 | 0 |
+| [Speedcuber solving a 3x3](https://commons.wikimedia.org/wiki/File:Speedcuber_solving_a_3x3.webm) | 37 | 38 | 12 | 14 |
+| [Fridrich method](https://commons.wikimedia.org/wiki/File:Speedsolving_a_3%C3%973%C3%973_Rubik%27s_Cube_with_Fridrich_Method.ogv) | 25 | 33 | 1 | 1 |
+| **Total of 280** | **149** | **200** | **27** | **39** |
+
+Most of the gain came from one demonstration. The overhead sample still has no direct views. Extra crops cost up to two more detector passes and can include background objects. These videos have no synchronized reference here. A fit alone cannot tell us whether the cube state was correct.
+
+Use the [replay commands](README.md#check-a-webcam-locally) with the seven original files under `local-data/views/`. For the reported GPU measurements use the CUDA environment and add `--cuda` to `check_camera_replay.py` and `check_views.py`. For a version comparison, reuse the same corner caches and write new measurement files for each version. Run `tests/check_angles.py --estimate --seed 71` and repeat with seed 2026 for lighting.

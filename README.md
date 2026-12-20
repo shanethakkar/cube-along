@@ -50,7 +50,7 @@ If the outline never appears, click **Use fixed guide**. Line up a sticker under
 
 Omit both `--scan` and `--rotate` for a quicker check that assumes a solved cube and uses preset lighting profiles. The guided scan measures all six center colors for the current session. If two or more white stickers agree that the lighting has shifted, the calibrated reader can retry unclear pixels on that face. It samples four strips around each center to avoid logos, both during scanning and when checking turns. A large logo or glare across the rim may still interfere. See the [webcam experiments](COMPARISON.md#slow-webcam-turns) for results and limitations.
 
-The middle panel shows the estimated 54-sticker layout after the tracker finds your grip. **Your view** assumes a front-facing camera opposite you, with a slightly raised viewpoint to reveal the top and right edges. **Camera view** shows the side facing the lens, in the same orientation as the preview. The three center labels below the model always refer to your grip. The model follows observed changes of grip and animates a layer once a move is confirmed.
+The middle panel shows the estimated 54-sticker layout after the tracker finds your grip. **Your view** assumes a front-facing camera opposite you, with a slightly raised viewpoint to reveal the top and right edges. **Camera view** shows the side facing the lens, in the same orientation as the preview. The three center labels below the model always refer to your grip. The model follows observed changes of grip and animates confirmed turns. With `--estimate`, it can also preview a moving layer.
 
 **Following a partial view** means the display can follow the roll of a familiar face while holding its last tilt. The model smooths small changes in angle and waits for a second reading before accepting an abrupt jump. This display filter adds no evidence to the turn detector. **Holding last grip** freezes the last reliable orientation. Show two centers again to recover after a gap. A missed turn can leave the remembered layout wrong even when the grip is right.
 
@@ -97,8 +97,9 @@ When center readings are missing, the estimator can fit several detected outline
 
 With a calibrated camera check, the estimator tracks the cube outline and sticker seams between detections. It can follow a recent two-center fit for up to 450 ms. It drops the fit sooner if the image motion disagrees or a frame gap exceeds 140 ms. A dashed amber edge shows a predicted boundary. A face with only a dashed outline supplies no sticker votes. The model holds its last angle if it cannot follow the grip.
 
-An amber cross means the reader has no usable color in a poorly visible patch. A thin amber ring marks a color with reduced weight. The reader checks for glare, shadows and warm patches that might be part of a hand. A clear red or orange sticker can look similar. When both grips fit, uncover the center and tilt to show another face. Fast turns and moving fingers can still interrupt tracking.
+An amber cross means the reader has no usable color in a poorly visible patch. A thin amber ring marks a color with reduced weight. The reader checks for glare, shadows and warm patches that might be part of a hand. A clear red or orange sticker can look similar. When both grips fit, uncover the center and tilt to show another face. For green, blue and yellow stickers it can use two clear quarters of the sample if the rest gives no competing color. Center stickers still need a strong reading. Under cool light one uniform white patch can help read neighboring stickers. Fast turns and moving fingers can still interrupt tracking.
 
+- **Tentative turn** means the camera sees part of a layer moving relative to the cube. The amber label names its center color. A partial twist can reverse, disappear or turn out to be a change of grip. Only confirmed changes enter the move history. **Grip held** means the layer is moving on the last known view.
 - **Likely layout** shows an amber warning. The 3D model is previewing a possible configuration. The move log and stored layout stay unchanged. A better view may replace or withdraw the preview.
 - **Layout recovered** updates the stored stickers from repeated views with two or more centers. The history starts with **…** when turn details are missing. Subsequent turns apply to the recovered cube.
 - **Holding last grip** means the model's angle may be stale. Show two centers to recover. If colors continue to disagree, restart and scan again.
@@ -118,6 +119,18 @@ clip=$(echo local-data/cubed-v1/captures/513b4b31*)
 .venv/bin/python -m unittest discover -s tests -p 'test_stream.py'
 ```
 
+To compare tentative turns against a frame-indexed smart-cube log, use the default sample from the tracking setup. The last command checks other local videos with a center crop, full frame and optional zoom around a group of colors. The wider search is offline only. See [video results and limitations](COMPARISON.md#turn-previews-and-camera-coverage) for the source videos.
+
+```bash
+export PYTHONPATH=.
+run=$(mktemp -d local-data/layers.XXXXXXXX)
+.venv/bin/python tests/check_camera_replay.py "$run/corners" "$run/grids.jsonl" --estimate
+.venv/bin/python tests/check_layers.py "$run/grids.jsonl"
+.venv/bin/python tests/check_state.py "$run/grids.jsonl"
+.venv/bin/python -m unittest discover -s tests
+.venv/bin/python tests/check_views.py local-data/views/*.webm local-data/views/*.ogv
+```
+
 ### Optional local recording
 
 Recording starts off each time. With FFmpeg and libx264 installed, click **Record** during the turn check to save a silent copy of the 432 × 768 center crop without overlays. In guided mode the button becomes available after **Check a turn**. Look for the red **RECORDING** banner. **Stop recording** saves the clip and leaves the camera running. **Stop camera** or Escape also finishes the recording.
@@ -131,7 +144,7 @@ PYTHONPATH=. .venv/bin/python tests/check_webcam_log.py recordings/check-EXAMPLE
 PYTHONPATH=. .venv/bin/python tests/check_tracking.py recordings/check-EXAMPLE
 ```
 
-The first command prints fixed-center estimates and times from a fresh tracker. Add `--estimate` to run state estimation and include likely and recovered layouts in U, R, F, D, L, B face order. The state estimator also logs grip, layout status and gaps in the move history during recording. It ignores lesson prompts and previously logged estimates. The replay starts without any tracking history from before recording began. Older videos lack these measurements.
+The first command prints fixed-center estimates and times from a fresh tracker. Add `--estimate` to run state estimation and include likely and recovered layouts in U, R, F, D, L, B face order. The state estimator also logs grip, layout status and gaps in the move history during recording. A visible tentative turn gets a separate `layer_preview` entry with its fixed-center move code and approximate angle in degrees. It ignores lesson prompts and previously logged estimates. The replay starts without any tracking history from before recording began. Older videos lack these measurements.
 
 The second command reports how often the estimator found a grip, updated the display or jumped more than 90 degrees between updates. Real regrips can also cause large jumps. It reuses logged measurements, including any sticker visibility estimates. Add `--rescreen` to check older measurements against video pixels for obstruction. This replay skips detection and 3D seam fitting. It cannot score move accuracy without independent labels.
 
