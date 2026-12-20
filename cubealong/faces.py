@@ -12,6 +12,7 @@ from .vision import FACES, RANGES
 MODEL = Path("checkpoints/face-pose.onnx")
 SQUARE = np.float32([[0, 0], [3, 0], [3, 3], [0, 3]])
 CENTERS = np.float32([[x+.5, y+.5] for y in range(3) for x in range(3)])
+PRIMARY_AREA = .006  # fraction of the image needed to establish a face on its own
 
 
 @dataclass
@@ -64,16 +65,19 @@ def read_face(image, corners, confidence=1.0, *, cool=False, lighting=None, pale
     corners = np.ascontiguousarray(corners, np.float32)
     hull = cv2.convexHull(corners)
     area = cv2.contourArea(corners, oriented=True)
-    if area < image.shape[0]*image.shape[1]*.006 or len(hull) != 4:
+    frame_area = image.shape[0]*image.shape[1]
+    if area < frame_area*PRIMARY_AREA/2 or len(hull) != 4:
         return None
     longest_sq = np.max(np.sum((corners - np.roll(corners, 1, axis=0))**2, axis=1))
-    if area < .18*longest_sq:
-        # A close, angled side can still give several pixels per sticker.
-        # Require resolution on both ends, even under foreshortening.
+    narrow = area < .18*longest_sq
+    if area < frame_area*PRIMARY_AREA or narrow:
+        # A tilted face may occupy little of the frame but still have
+        # separable samples. Check both ends of every row and column.
         if palette is None or area < .12*longest_sq:
             return None
         grid = project_grid(corners, CENTERS).reshape(3, 3, 2)
-        if any(np.min(np.linalg.norm(np.diff(grid, axis=i), axis=2)) < 9 for i in (0, 1)):
+        min_pitch = 9 if narrow else 8
+        if any(np.min(np.linalg.norm(np.diff(grid, axis=i), axis=2)) < min_pitch for i in (0, 1)):
             return None
     if palette is not None:
         if hasattr(palette, "read"):
@@ -149,13 +153,26 @@ class Detector:
 
 def read_grids(image, detections, lighting=None, *, palette=None):
     faces = []
+    small = []
+    minimum = PRIMARY_AREA*image.shape[0]*image.shape[1]
     for confidence, corners in detections:
         if confidence >= .55:
             face = read_face(image, np.float32(corners)[:, :2], confidence,
                              lighting=lighting, palette=palette)
             if face:
-                faces.append(face)
-    return sorted(faces, key=lambda f: f.confidence * cv2.contourArea(f.corners), reverse=True)
+                if cv2.contourArea(face.corners) < minimum:
+                    small.append(face)
+                else:
+                    faces.append(face)
+
+    def score(face):
+        return face.confidence * cv2.contourArea(face.corners)
+
+    # Only supplement a lone primary grid. A noisy third grid can
+    # contradict an otherwise usable pair. Pose fitting checks the seam.
+    if len(faces) == 1 and small:
+        return faces + [max(small, key=score)]
+    return sorted(faces, key=score, reverse=True)
 
 
 class GridReader:

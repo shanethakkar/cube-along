@@ -23,10 +23,10 @@ MUTED = "#A8B6CA"
 
 
 STEPS = (
-    ("Natural grip", "Hold comfortably for five seconds. Press Space to continue."),
-    ("Rotate the cube", "Rotate the whole cube and return to your grip. Keep layers fixed. Press Space."),
-    ("Single turns", "Turn the top a quarter turn, pause, then undo. Repeat on the right. Press Space."),
-    ("Two turns", "Turn the top, then the right, a quarter turn each. Pause, then click Stop camera."),
+    ("Natural grip", "Hold comfortably for five seconds. Choose Next step when ready."),
+    ("Rotate the cube", "Rotate the whole cube and return to your grip. Keep layers fixed."),
+    ("Single turns", "Turn the top ¼ turn, pause, then undo. Repeat on the right. Continue even if a turn is missed."),
+    ("Two turns", "Turn the top, then the right, a quarter turn each. Pause, then finish."),
 )
 
 
@@ -245,8 +245,18 @@ class Window:
     def advance(self, event=None):
         if self.capture is not None and self.scan is None and self.phase+1 < len(STEPS):
             self.phase += 1
+            self.show_step()
             print("Step", self.phase+1, flush=True)
         return "break"
+
+    def show_step(self):
+        label, hint = STEPS[self.phase]
+        self.status.configure(text=f"{self.phase+1}/{len(STEPS)}  {label}", fg=TEXT)
+        self.hint.configure(text=hint)
+        last = self.phase+1 == len(STEPS)
+        self.action.configure(text="Finish and stop camera" if last else "Next step  ·  Space",
+                              command=self.stop if last else self.advance, state="normal")
+        self.action.pack(side="bottom", fill="x", pady=(4, 6))
 
     def toggle_recording(self):
         if self.recording is not None:
@@ -309,6 +319,8 @@ class Window:
             self.latest.configure(text="")
             self.video.delete("scan")
             self.video.delete("outline")
+            if self.baseline:
+                self.show_step()
             return
         if self.automatic:
             self.automatic = False
@@ -419,8 +431,11 @@ class Window:
             self.scan = GuidedScan()
             # Check logo and white-balance issues before the other five sides.
             self.scan.select("U")
-            self.action.pack(fill="x", pady=(4, 6))
+            self.action.configure(command=self.accept)
+            self.action.pack(side="bottom", fill="x", pady=(4, 6))
             self.show_scan()
+        elif self.baseline:
+            self.show_step()
         self.tick()
 
     def tick(self):
@@ -447,18 +462,22 @@ class Window:
                     self.recording.write(image, ms, sample, self.probe.moves, phase)
                 except OSError:
                     self.finish_recording(failed=True)
-            if self.baseline and sample["decision"] != "rescan":
-                label, hint = STEPS[self.phase]
-                title = f"{phase}/4  {label}"
             self.photo = ImageTk.PhotoImage(preview(image, faces, sample.get("suspect", ())))
             self.video.itemconfigure(self.item, image=self.photo)
             clear = self.probe.locked and sample["decision"] == "ready"
-            self.status.configure(text=title, fg=MINT if clear else AMBER)
-            self.hint.configure(text=hint)
+            if not self.baseline:
+                self.status.configure(text=title, fg=MINT if clear else AMBER)
+                self.hint.configure(text=hint)
             fps = self.probe.counts.total()/max(.001, monotonic()-self.start)
             faces_seen, visible = sample["faces"], sample.get("visible", 0)
             noun = "face" if faces_seen == 1 else "faces"
-            self.stats.configure(fg=MUTED, text=f"{sample['view']}\n{faces_seen} {noun}   /   {visible} stickers   /   {fps:.1f} fps")
+            view = sample["view"]
+            if self.baseline and not clear:
+                status = {"rescan": "State unclear", "provisional": "Checking turn"}.get(
+                    sample["decision"], "Uncertain")
+                view = f"{status} · {view}"
+            self.stats.configure(fg=AMBER if self.baseline and not clear else MUTED,
+                                 text=f"{view}\n{faces_seen} {noun}   /   {visible} stickers   /   {fps:.1f} fps")
             self.history.configure(text="  ".join(self.probe.moves[-8:]) or "—")
             if self.probe.moves:
                 self.latest.configure(text=turn_label(self.probe.moves[-1]))
@@ -509,7 +528,7 @@ def main():
     parser.add_argument("--device", type=int, default=0)
     parser.add_argument("--cuda", action="store_true")
     parser.add_argument("--scan", action="store_true", help="Calibrate and read a solved or scrambled cube")
-    parser.add_argument("--baseline", action="store_true", help="Guide four manual test steps with Space")
+    parser.add_argument("--baseline", action="store_true", help="Guide four manual test steps with Next step or Space")
     args = parser.parse_args()
     reader = GridReader(cuda=args.cuda)
     window = Window(tk.Tk(), reader, args.device, guided=args.scan, baseline=args.baseline)

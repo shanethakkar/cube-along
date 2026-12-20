@@ -63,7 +63,12 @@ class Palette:
         balanced = bgr / np.maximum(self.white, 1)
         red_cast = balanced[..., 2] > 1.16 * balanced[..., :2].max(axis=-1)
         red_cast &= bgr[..., 2] > 1.12 * bgr[..., :2].max(axis=-1)
-        uncertain |= (labels == ORDER.index("U")) & red_cast
+        # A fingertip in mixed light can look dim and magenta even when
+        # red alone looks neutral. Preserve bright whites under a color cast.
+        green_dip = balanced[..., 1] < .93 * np.minimum(balanced[..., 0], balanced[..., 2])
+        green_dip &= bgr[..., 1] < .94 * np.minimum(bgr[..., 0], bgr[..., 2])
+        green_dip &= bgr.mean(axis=-1) < .85 * self.white.mean()
+        uncertain |= (labels == ORDER.index("U")) & (red_cast | green_dip)
         return np.where(uncertain, len(ORDER), labels)
 
     def stickers(self, image, corners):

@@ -44,6 +44,51 @@ class RecordingTests(unittest.TestCase):
 @unittest.skipUnless(os.environ.get("DISPLAY") and all(importlib.util.find_spec(m)
                      for m in ("cv2", "PIL", "tkinter", "numpy")), "Needs desktop probe")
 class ControlsTests(unittest.TestCase):
+    @patch("cubealong.probe.cv2.VideoCapture")
+    def test_baseline_can_continue_during_a_rescan_without_a_turn(self, camera):
+        import tkinter as tk
+        import numpy as np
+        from cubealong.probe import Window
+        root = tk.Tk()
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        camera.return_value.read.return_value = (True, np.zeros((720, 1280, 3), np.uint8))
+        reader = Mock(return_value=[])
+        reader.detect.return_value = []
+        window = Window(root, reader, 0, guided=True, baseline=True)
+        window.toggle()
+        window.advance()
+        self.assertEqual(window.phase, 0)
+        window.scan.face = None
+        window.scan.scan = {f: f*9 for f in "URFDLB"}
+        window.scan.palette = Mock()
+        window.show_scan()
+        window.action.invoke()
+        self.assertIn("1/4", window.status["text"])
+        window.action.invoke()
+        self.assertEqual(window.advance(), "break")
+        sample = dict(decision="rescan", faces=2, visible=13, view="Colors disagree")
+        window.probe.step = Mock(return_value=(sample, "State unclear", "Restart"))
+        root.after_cancel(window.timer)
+        window.tick()
+        self.assertIn("3/4", window.status["text"])
+        self.assertIn("State unclear", window.stats["text"])
+        self.assertIn("Next step", window.action["text"])
+        window.action.invoke()
+        self.assertIn("4/4", window.status["text"])
+        window.advance()
+        self.assertEqual(window.probe.moves, [])
+        self.assertIsNone(window.recording)
+        window.action.invoke()
+        camera.return_value.release.assert_called_once()
+        self.assertIsNone(window.capture)
+        self.assertFalse(window.action.winfo_manager())
+        window.toggle()
+        window.action.invoke()
+        self.assertFalse(window.automatic)
+        self.assertIsNotNone(window.capture)
+        window.stop()
+
     @patch("cubealong.probe.Recording")
     @patch("cubealong.probe.cv2.VideoCapture")
     def test_explicit_start_stop_and_camera_restart(self, camera, recording):

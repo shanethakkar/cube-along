@@ -13,7 +13,7 @@ import cv2
 import numpy as np
 
 from cubealong.calibration import GUIDE, ORDER, GuidedScan, Palette
-from cubealong.faces import read_face
+from cubealong.faces import SQUARE, read_face, read_grids
 from cubealong.geometry import COLORS, SOLVED, TURNS, moved
 from cubealong.pose import ROTATIONS
 from cubealong.probe import Probe, Window
@@ -45,6 +45,45 @@ def view(state, rotation):
 
 
 class CalibrationTests(unittest.TestCase):
+    def test_small_top_can_supply_the_only_visible_row_change(self):
+        from check_angles import project
+        palette = Palette({f: [COLORS[f][::-1]]*9 for f in ORDER})
+        layout = project(0, 22, distance=37)
+        self.assertEqual([f for f, _ in layout], ["B", "U"])
+        detections = [(.9, corners) for _, corners in layout]
+        probe = Probe()
+        for start, state in [(0, SOLVED), (400, moved(SOLVED, "F"))]:
+            frame = np.zeros((768, 432, 3), np.uint8)
+            for face, corners in layout:
+                cells = np.uint8([COLORS[c][::-1] for c in grids(state)[face]]).reshape(3, 3, 3)
+                patch = cv2.resize(cells, (120, 120), interpolation=cv2.INTER_NEAREST)
+                matrix = cv2.getPerspectiveTransform(SQUARE*40, corners)
+                cv2.warpPerspective(patch, matrix, (432, 768), frame, borderMode=cv2.BORDER_TRANSPARENT)
+            self.assertFalse(read_grids(frame, detections[1:], palette=palette))
+            self.assertEqual(len(read_grids(frame, detections)), 1)
+            faces = read_grids(frame, detections, palette=palette)
+            self.assertEqual([f.stickers for f in faces], ["B"*9, grids(state)["U"]])
+            for ms in range(start, start+400, 40):
+                probe.step(ms, faces)
+        self.assertEqual(probe.moves, ["F"])
+
+    def test_small_side_needs_spacing_and_cannot_override_a_readable_pair(self):
+        from check_angles import project
+        palette = Palette({f: [COLORS[f][::-1]]*9 for f in ORDER})
+        frame = np.full((768, 432, 3), COLORS["B"][::-1], np.uint8)
+        compressed = [(.9, xy) for _, xy in project(0, 17, distance=37)]
+        self.assertEqual(len(read_grids(frame, compressed, palette=palette)), 1)
+        pair = [(.9, xy) for _, xy in project(45, 0)]
+        extra = (1., dict(project(0, 22, distance=37))["U"])
+        self.assertEqual(len(read_grids(frame, pair+[extra], palette=palette)), 2)
+
+    def test_dim_magenta_cast_is_unknown_unless_it_matches_the_white_cap(self):
+        colors = {f: [COLORS[f][::-1]]*9 for f in ORDER}
+        patch = np.uint8([[160, 135, 159], [240, 205, 239]])
+        self.assertEqual(Palette(colors).classify(patch).tolist(), [len(ORDER), ORDER.index("U")])
+        colors["U"] = [patch[0]]*9
+        self.assertEqual(Palette(colors).classify(patch[:1]).item(), ORDER.index("U"))
+
     def test_local_white_reference_resolves_orange_without_changing_palette(self):
         palette = Palette({f: [COLORS[f][::-1]]*9 for f in ORDER})
         saved = palette.centers.copy()

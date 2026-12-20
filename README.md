@@ -45,7 +45,7 @@ Pause between outer-layer turns. The webcam check follows the cube's orientation
 
 Small movements of a row or column can support a turn already indicated by the stickers. A hand sliding across the cube can create similar motion. The probe keeps the previous grayscale frame in memory for this check. The calibrated reader also checks for glare on a center and a red cast on a patch that might be a fingertip. **One center visible** means the grid pattern or a recent grip is helping place a partially covered face. Show both centers again if the estimate stalls.
 
-If the first fit fails to attach a second face, the probe retries with a longer focal length for the cropped image. Brief uncertain views can keep the last instruction on screen for 250 ms. Amber and the visibility label indicate the current uncertainty.
+After a scan, a small angled side can supplement one larger face if its sticker centers are far enough apart in the image. The two grids must fit the same physical cube. A narrow strip of color may still be too thin to place the stickers. If the first fit fails to attach a second face, the probe retries with a longer focal length for the cropped image. Brief uncertain views can keep the last instruction on screen for 250 ms. Amber and the visibility label indicate the current uncertainty.
 
 **Possible** is a hint. It never changes the cube or adds a move to the history. An amber ring marks a reading that conflicts with the closest legal state. The conflict could be a color error, hidden sticker or missed move. Tilt the cube to show more of the changing row. The check combines compatible views over half a second. When possible it names two adjacent centers to show together. Rotate the whole cube to reveal them, keeping the layers fixed.
 
@@ -57,7 +57,7 @@ Recording starts off each time. With FFmpeg and libx264 installed, click **Recor
 
 Each recording gets a new private folder under `recordings/` in the project. The terminal prints its location. The folder contains `camera.mp4` and `frames.jsonl` with elapsed milliseconds, test step, visibility, decision and estimated move history for each frame. A clip may include faces or surroundings. The probe has no audio input or network upload, and recordings are ignored by Git. The six-face calibration stays in memory. Remove a clip's folder to delete both files.
 
-For a four-step baseline, run the following command. After scanning, use Space to advance through a natural grip, whole-cube rotation, individual turns and a pair of turns. The prompts do not influence recognition. Recording remains optional.
+For a four-step baseline, run the following command. After scanning, click **Next step** or press **Space** to advance through a natural grip, whole-cube rotation, individual turns and a pair of turns. Advance manually even if a turn is missed or the tracker loses the cube. The prompts do not influence recognition. On step four, click **Finish and stop camera**. Recording remains optional.
 
 ```bash
 .venv/bin/python -m cubealong.probe --device 0 --scan --baseline

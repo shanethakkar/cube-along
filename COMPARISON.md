@@ -163,6 +163,12 @@ No incorrect or extra moves occurred in the single-turn trials. The paired resul
 
 The latter two logs use approximate cutoffs. Both still fail during a continuous solve. The preset lighting profiles already matched all 91 turns on the first recording. Keep that result separate from the calibration experiment. No webcam accuracy or latency claim follows from these tests.
 
+### Small angled faces
+
+The calibrated reader now checks projected sticker spacing before discarding a small side. A side covering 0.3–0.6% of the image can supplement a lone larger grid. Each row and column needs at least eight pixels between sticker centers, or nine on a particularly narrow side. The pose still has to fit both faces. A separate color check abstains on dim patches with a magenta cast relative to the white center.
+
+Compared with `5eab7bb`, the same public replay commands below recovered turn 42 on `bef12b32`, bringing single turns to 18/26 with four misses, four missing grips and no incorrect estimates. Pairs stayed at 11/22, including the same grouped half turn among the errors. The counts of confirmed moves and offline sequence edits were unchanged on all three continuous replays. These are development results. The synthetic small-face test in `tests/test_webcam.py` isolates a turn whose only visible change is on the narrow side.
+
 ### Reproduce motion and history checks
 
 Use the [tracking setup](README.md#perspective-grids-and-pose) with both default recordings. From the project root, create a fresh directory. Substitute the GPU Python environment and append `--cuda` to the first extraction for faster corner detection.
