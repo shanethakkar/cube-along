@@ -52,6 +52,7 @@ class Pose:
     error: float
     faces: list
     colors: np.ndarray
+    cells: list
 
 
 def camera_matrix(shape, focal=None):
@@ -87,9 +88,9 @@ def fit_pose(faces, shape, focal=None):
         if (rms < .072*width and t[2, 0] > 2.6 and
                 all(np.dot(rot @ r[:, 2], -t[:, 0]) > 1.5 for _, r in attached)):
             colors = np.zeros(54, dtype=np.uint8)
-            for face, r in attached:
-                colors[indices(CELLS @ r.T)] = [FACES.index(c) if c != "?" else 0
-                                               for c in face.stickers]
-            return Pose(rot, t.ravel(), float(rms), [f for f, _ in attached], colors)
+            cells = [indices(CELLS @ r.T) for _, r in attached]
+            for (face, _), slots in zip(attached, cells):
+                colors[slots] = [FACES.index(c) if c != "?" else 0 for c in face.stickers]
+            return Pose(rot, t.ravel(), float(rms), [f for f, _ in attached], colors, cells)
         attached.pop()
     return None

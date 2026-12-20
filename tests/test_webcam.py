@@ -198,6 +198,67 @@ class CalibrationTests(unittest.TestCase):
 
 
 class GripTests(unittest.TestCase):
+    def test_likely_turn_with_one_color_error_is_only_a_hint(self):
+        probe = Probe()
+        for i in range(6):
+            probe.step(i*45, measured_faces(sample(0, SOLVED)))
+        faces = measured_faces(sample(0, moved(SOLVED, "U")))
+        faces[0].stickers = faces[0].stickers[:-1] + "B"
+        for i in range(6, 20):
+            row, _, hint = probe.step(i*45, faces)
+        self.assertEqual(row["closest"], "U")
+        self.assertIn("Possible white", hint)
+        self.assertEqual(probe.moves, [])
+        self.assertEqual(probe.state, SOLVED)
+        for i in range(20, 25):
+            probe.step(i*45, measured_faces(sample(0, moved(SOLVED, "U"))))
+        self.assertEqual(probe.moves, ["U"])
+
+    def test_partial_views_combine_but_never_double_count_a_sticker(self):
+        tracker = SettledTracker()
+        for i in range(5):
+            tracker.step(i*40, measured_faces(sample(0, SOLVED)))
+
+        def glimpse(exposed):
+            visible = measured_faces(sample(0, moved(SOLVED, "U")))[:2]
+            for j, face in enumerate(visible):
+                # Only two cells of the changed row are visible at a time.
+                row = face.stickers[:2]+"?" if j == exposed else "???"
+                face.stickers = row + face.stickers[3:]
+            return visible
+
+        for i in range(5, 20):
+            row = tracker.step(i*40, glimpse(0))
+        self.assertEqual(row["possible"], ["U"])
+        self.assertEqual(tracker.moves, [])
+        for i in range(20, 30):
+            tracker.step(i*40, glimpse(1))
+        self.assertEqual(tracker.moves, ["U"])
+
+    def test_single_center_keeps_multiple_explanations_and_never_commits(self):
+        tracker = SettledTracker()
+        for i in range(5):
+            tracker.step(i*40, measured_faces(sample(0, SOLVED)))
+        partial = measured_faces(sample(0, moved(SOLVED, "R"), one=True))
+        for i in range(5, 25):
+            reading = tracker.step(i*40, partial)
+        self.assertIn("R", reading["possible"])
+        self.assertGreater(len(reading["possible"]), 1)
+        self.assertFalse(tracker.moves)
+
+    def test_highlight_conflicting_cell_without_recoloring_it(self):
+        from cubealong.faces import CENTERS
+        from cubealong.probe import guidance, preview
+        faces = measured_faces(sample(0, SOLVED))
+        faces[1].stickers = "RRRRRRRBR"
+        probe = Probe()
+        row, _, _ = probe.step(0, faces)
+        np.testing.assert_allclose(row["suspect"], [faces[1].project(CENTERS)[7]])
+        self.assertIn("amber", guidance(row))
+        preview(image("F"*9), faces, row["suspect"])
+        self.assertEqual(faces[1].stickers[7], "B")
+        self.assertFalse(probe.moves)
+
     def test_hidden_layer_with_two_centers_still_needs_clarification(self):
         tracker = SettledTracker()
         solved = measured_faces(sample(0, SOLVED))

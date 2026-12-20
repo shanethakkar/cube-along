@@ -35,7 +35,7 @@ def center_view(frame):
     return cv2.resize(frame[y:y+height, x:x+width], (432, 768), interpolation=cv2.INTER_AREA)
 
 
-def preview(image, faces):
+def preview(image, faces, suspect=()):
     picture = Image.fromarray(cv2.cvtColor(image, cv2.COLOR_BGR2RGB))
     draw = ImageDraw.Draw(picture)
     for face in faces:
@@ -44,6 +44,8 @@ def preview(image, faces):
         for (x, y), color in zip(face.project(CENTERS), face.stickers):
             draw.ellipse((x-7, y-7, x+7, y+7), fill=COLORS.get(color),
                          outline=BG if color in COLORS else TEXT, width=2)
+    for x, y in suspect:
+        draw.ellipse((x-12, y-12, x+12, y+12), outline=AMBER, width=3)
     return picture.resize((342, 608), Image.Resampling.BILINEAR)
 
 
@@ -64,6 +66,28 @@ def visibility(sample, grids):
     if sample["visible"] < 10:
         return "Too few stickers"
     return "Clear view"
+
+
+def guidance(sample):
+    """Describe visible uncertainty without turning a guess into an event."""
+    options = sample.get("possible", [])
+    if len(options) == 1:
+        return f"Possible {turn_label(options[0]).lower()}. Tilt to show another center and hold still."
+    if options:
+        return f"{len(options)} turns still fit. Show a different side without twisting a layer."
+    if sample.get("closest"):
+        turn = turn_label(sample["closest"]).lower()
+        return f"Possible {turn}. One sticker disagrees. Check the amber ring."
+    if sample.get("suspect"):
+        return "Check the amber rings. Uncover those stickers or tilt away from glare."
+    return {
+        "Only one face fits": "Point a corner toward the camera so two centers are visible.",
+        "Grip unclear": "Uncover the center stickers and hold two or three faces in view.",
+        "Show another side": "Show another side without twisting a layer.",
+        "Colors disagree": "Try a small tilt to reduce glare. Check the colors on the dots.",
+        "Too few stickers": "Move your fingers off the stickers and hold still.",
+        "No readable grid": "Center the cube. Keep all its edges inside the preview.",
+    }.get(sample["view"], "Show two or three faces and hold still.")
 
 
 class Probe:
@@ -97,7 +121,7 @@ class Probe:
         if decision == "rescan":
             return sample, "State unclear", "Show another angle. If the view still disagrees, restart the check."
         if not self.locked:
-            return sample, "Finding starting grip", "Hold the starting cube still. Show two or three faces and their centers."
+            return sample, "Finding starting grip", guidance(sample)
         for move in self.tracker.moves[len(self.moves):]:
             self.moves.append(move)
             self.state = moved(self.state, move)
@@ -111,15 +135,16 @@ class Probe:
                 self.lost_since = ms
             if ms - self.lost_since >= 300 and len(self.moves) >= 2 and self.state == self.start:
                 self.covered = True
-            return sample, "View lost", "Show two or three faces again and hold still."
+            return sample, "View lost", guidance(sample)
         self.lost_since = None
         if decision == "uncertain":
-            if self.last_ready is not None and ms-self.last_ready < 250:
+            if (self.last_ready is not None and ms-self.last_ready < 250
+                    and not sample.get("possible") and not sample["conflicts"]):
                 return sample, *self.last_instruction
-            return sample, "Uncertain", "Hold still. Show two faces with your fingers clear of the stickers."
+            return sample, "Uncertain", guidance(sample)
         if decision == "provisional":
             self.last_ready = None
-            return sample, "Checking a turn", "Hold the cube steady for a moment."
+            return sample, "Checking a turn", guidance(sample)
         self.last_ready = ms
         self.last_instruction = self.instruction()
         return sample, *self.last_instruction
@@ -341,7 +366,7 @@ class Window:
                 return
             faces = self.reader(image, palette=self.palette) if self.palette else self.reader(image)
             sample, title, hint = self.probe.step(ms, faces)
-            self.photo = ImageTk.PhotoImage(preview(image, faces))
+            self.photo = ImageTk.PhotoImage(preview(image, faces, sample.get("suspect", ())))
             self.video.itemconfigure(self.item, image=self.photo)
             clear = self.probe.locked and sample["decision"] == "ready"
             self.status.configure(text=title, fg=MINT if clear else AMBER)

@@ -95,7 +95,9 @@ These references informed the design. We did not run their pipelines or use thei
 
 ### What counts as a turn
 
-Use a verified start. At least two fitted faces, two identifiable adjacent centers and ten visible stickers must agree with the starting state. A new turn requires an exact visible match, at least three differences from standing still, and at least two differences from the next closest alternative. The same result must recur in at least three observations over at least 100 ms. Gaps over 250 ms discard pending evidence. An incompatible view for 1.5 seconds prompts the player to show another angle. Ambiguity leaves the last accepted state intact. A consistent misreading or multiple moves between observations can still fool this check.
+Use a verified start. At least two fitted faces, two identifiable adjacent centers and ten visible stickers must agree with the starting state. A partial view with a single center leaves four rotations. Retain a legal move if any remaining registration fits. Intersect candidate sets across compatible views over 500 ms. At least three observations spanning 100 ms must support the action. At least two of them must have an unambiguous grip. Count distinct sticker positions observed at least twice in those registered views. The selected move must agree with the readings and differ on at least three of these positions from standing still and two from every other move.
+
+A uniquely closest turn with one conflicting sticker can produce a hint if the next best alternative has at least three conflicts and staying still has at least four. A conflicting view supplies no votes. The preview marks disagreements without relabeling the measured colors. Gaps over 250 ms discard pending evidence. An incompatible view for 1.5 seconds prompts the player to show another angle. Ambiguity leaves the last accepted state intact. A consistent misreading or multiple moves between observations can still fool this check.
 
 ### Reproduce the checks
 
