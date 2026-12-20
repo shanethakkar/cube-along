@@ -523,3 +523,52 @@ The first test on `64b5`, `650b` and `9d59` gave both versions 59 verified updat
 On the fresh clips, both systems stopped making progress early. In `7dfc` the reader found multiple direct grids in 1,087 of 1,381 frames, but only 125 frames had a unique grip from the centers and at least ten readable stickers. It issued zero updates. The paired report separates these counters as `two_direct` and `registered`. They cover the entire video, including frames past any rescan request.
 
 On `bef12b32` with a fresh known start per window, the candidate matched 21/26 single-turn layouts, 14/22 pairs and 13/24 triples. Exact move histories were 21, 13 and 10 respectively. In controlled tests the path check distinguished L R from R L across dropouts when the intermediate views repeated. With the middle hidden it kept the ambiguity. It did not recover additional named paths on these continuous recordings. None of the 15 solves completed.
+
+## Training with public solve logs
+
+[Reproduction and attribution](README.md#train-with-public-smart-cube-recordings). We used 12 training recordings, three development recordings and four new test recordings from Cubed Data V1. These are different videos of one solver and one cube. The split isolates the new training stages. The earlier tracking experiments influenced our design, and we do not know the full training history of the external detector.
+
+### Automatic labels
+
+We replayed the sensor moves from each known start and checked that each full session ended solved. To align video and sensor clocks we compared visible sticker colors against the reconstructed layouts, minimizing disagreement across compatible rotations and searching offsets in 20 ms increments. The two halves of each training clip independently picked offsets within 20 ms of each other. The estimated offsets ranged from 60 ms to 6.18 s. On the development clip with independent frame numbers, the estimated offset differed by 40 ms. The other alignments are estimates. They use baseline visual measurements, which can bias the timing comparison.
+
+The geometry stage accepted 992 crops, 2,262 face outlines and 13,141 visible sticker marks. The existing detector proposed corners. The known layout helped select a unique orientation and mask conflicting or covered stickers. These are automatically filtered training examples. They can inherit the original detector's errors. We kept 100 ms clear of each transition and spaced crops by at least 200 ms. No evaluation recording contributed training crops.
+
+### Recent turn activity
+
+The two classifiers saw 13,930 camera samples with 1,038 transitions inside the aligned training videos. We trained for 12 epochs each. Both use the latest 64 × 64 crop from a camera-only detector. The eight-frame network also sees seven consecutive image differences. No future frame enters the prediction. The target is whether a logged turn occurred within the preceding 133 ms. We counted positive frames at probability 0.5 or higher. Two quick turns can share one positive interval.
+
+| Input | Development F1 | Test precision | Test recall | Test F1 |
+| --- | ---: | ---: | ---: | ---: |
+| Current frame | 0.383 | 43.1% | 34.6% | 0.384 |
+| Eight frames | 0.716 | 69.2% | 66.7% | 0.679 |
+
+The eight-frame model identified 1,082 of 1,621 positive test frames across 6,893 samples. It supplies timing evidence only. It cannot tell which face turned, in which direction, or how many times. The test clips have 413 events inside the aligned sample intervals. The existing continuous scorer uses a duration cutoff in sensor time and retains 414 events. We kept that scorer unchanged for comparison.
+
+### Does the tracker recover more layouts?
+
+The experimental replay tries a missing neighbor and allows a missing center on an already measured grid when two quiet consecutive readings agree. It excludes white, weak network scores, conflicting palette votes and projected grids. The same move estimator runs on both sides. No activity prediction enters the move list.
+
+| Four test clips | Existing reader | Combined reader |
+| --- | ---: | ---: |
+| Frames with a unique grip and at least ten stickers | 1,310 | 1,333 |
+| Correct single-turn endpoints | 27/108 | 29/108 |
+| Correct two-turn endpoints | 22/99 | 23/99 |
+| Correct three-turn endpoints | 15/103 | 15/103 |
+| Verified updates from uninterrupted starts | 8/8 | 8/8 |
+| Complete solves | 0/4 | 0/4 |
+
+The short tests supply the starting layout and allow up to 600 ms before and after a sequence. They exclude crowded boundaries and overlap, so the counts describe these windows only. Both readers failed to establish a starting grip in 113 of 310 windows. The combined reader produced one more incomplete or incorrect triple endpoint. On uninterrupted video the last verified turn indices summed to 11 for both readers. A correct update can skip unknown history. On the two local webcam spot checks the new network read 29 and 35 of 36 colors at supplied points, down from 33 and 36. The learned components remain offline.
+
+### Independent geometry spot check
+
+We manually marked 60 visible stickers, 12 hand points and seven approximately intact face outlines on frames at one quarter, one half and three quarters of each test video before viewing point predictions. A match requires corner RMS error within 10% of the square root of face area. For the control, repeat the 1,600-step reader command from the same local checkpoint and replace the training manifest with the original 24 local crops. The combined run adds the 992 public crops, weighting public and local annotations about 3 to 1. Both runs use the same synthetic seeds, learning rate and number of steps. The marked positions are excluded from training.
+
+| Reader | Correct colors at supplied points | Correct colors with its corners and ordinary color sampling | Matched outlines |
+| --- | ---: | ---: | ---: |
+| Existing detector | — | 36/60 | 6/7 |
+| Previous learned model | 58/60 | 32/60 | 3/7 |
+| Extra training with local and synthetic examples | 58/60 | 29/60 | 3/7 |
+| Extra training with public, local and synthetic examples | 59/60 | 33/60 | 3/7 |
+
+The combined network called one hand point a sticker. The control rejected all 12. The public crops helped a little on this small sample. The existing detector still located more of the marked faces.

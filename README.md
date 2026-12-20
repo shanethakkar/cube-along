@@ -245,6 +245,64 @@ done
 
 Pass `--strict` to the benchmark to fail if any candidate update cannot be matched in order. It always reports how far tracking got. A tracker can stop early with zero incorrect guesses. For a local recording with logged face measurements, `.venv/bin/python tests/check_forecast.py "$recording"` hides a second detection and disables optical flow. It checks agreement with the withheld detector, which can itself be wrong. See the [recorded results](COMPARISON.md#real-world-tracking-checks).
 
+### Train with public smart-cube recordings
+
+The [public training comparison](COMPARISON.md#training-with-public-solve-logs) measures timing, geometry and final layouts separately. Use the tracking and training environments above. Set `py` to the training Python and `model` to a trusted synthetic checkpoint, or to the checkpoint from the local fine-tuning step. Checkpoints with private training inputs should stay local. These scripts run offline after downloading the recordings and models. Allow several GB of disk space.
+
+The split is fixed in `cubealong/teacher.py`. The sample download groups predate the split. In particular, some recordings from the earlier validation experiment now contribute to training. The four new test clips have their own download group. The first pass caches detector outputs. For our run we used the existing CUDA tracking environment with `--cuda` for this pass. The CPU command below uses the same detector.
+
+```bash
+set -e
+export PYTHONPATH=. OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=2 OPENCV_FOR_THREADS_NUM=1
+bash scripts/fetch-samples.sh
+for group in --stream --motion --comparison --validation --transfer; do
+  bash scripts/fetch-samples.sh "$group"
+done
+study=$(mktemp -d local-data/public.XXXXXXXX)
+mkdir "$study"/{cache,grids,baseline,candidate}
+train="0565 4477 4990 4a46 4c13 4e8d 513b 581d 5dca 64b5 650b 9d59"
+dev="bef 6eb1 7dfc"
+test_ids="813f 872d 8a74 9a74"
+for id in $train $dev $test_ids; do
+  clip=$(echo local-data/cubed-v1/captures/"$id"*)
+  .venv/bin/python tests/check_camera_replay.py "$study/cache/$id" "$study/grids/$id.jsonl" --clip "$clip" --estimate
+done
+.venv/bin/python -m cubealong.teacher "$study/grids" "$study/data" $train $dev $test_ids
+.venv/bin/python -m cubealong.teacher "$study/grids" "$study/data" manifest
+```
+
+For mixed training, append `--private local-data/labels/train.json` to the manifest command. This adds one local example per three public examples. Omit it for the reproducible public and synthetic variant. The geometry trainer draws an annotated example every third sample and renders the rest. Only the public recordings train the activity classifiers.
+
+```bash
+"$py" -m cubealong.train "$study/weights" --initial "$model" --annotations "$study/data/train.json" --steps 1600 --lr .00026 --seed 510000 --workers 5
+reader="$study/weights/1600.pt"
+for h in 1 8; do
+  "$py" -m cubealong.activity "$study/data" "$study/h$h.pt" --history "$h"
+  "$py" -m cubealong.activity "$study/data" "$study/h$h.pt" --score dev
+done
+"$py" -m unittest discover -s tests
+```
+
+Freeze the checkpoints before evaluating the four test clips. The camera replay reads the video and detector cache. The teacher data supplies reference labels to the scorers and the known starting layout to each short window. The eight-frame model only gates extra center readings. Its score cannot confirm a move.
+
+```bash
+for h in 1 8; do
+  "$py" -m cubealong.activity "$study/data" "$study/h$h.pt" --score test
+done
+"$py" tests/check_public.py "$model" "$reader" --cuda
+for id in $test_ids; do
+  clip=$(echo local-data/cubed-v1/captures/"$id"*)
+  cp "$study/grids/$id.jsonl" "$study/baseline/$id.jsonl"
+  "$py" tests/check_camera_replay.py "$study/cache/$id" "$study/candidate/$id.jsonl" --clip "$clip" --estimate --learned "$reader" --neighbor --activity "$study/h8.pt" --cuda
+done
+.venv/bin/python tests/benchmark.py "$study/baseline" "$study/candidate" --same-tracker --output "$study/report.json"
+for variant in baseline candidate; do
+  .venv/bin/python tests/check_public_windows.py "$study/data" "$study/$variant"
+done
+```
+
+The training commands use [Cubed Data V1](https://huggingface.co/datasets/cubed-core/cubed-data-v1), © 2026 [Manas](https://github.com/KingBobJoeIV). The resized public crops, derived annotations and aligned sequences are adaptations under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). Keep the attribution, source, license and a description of changes with shared adaptations. The training scripts and reports do not publish any recordings or weights.
+
 ## Reconstruct a solve from a recording
 
 Use the setup above, Python 3.14 and FFmpeg with libx264. Provide a starting scramble or six oriented face grids using the standard sticker color scheme. It estimates the cube's orientation relative to the **camera**. Player-view calibration is future work. The live scan stays in memory for that camera session.

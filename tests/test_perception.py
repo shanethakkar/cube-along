@@ -107,12 +107,13 @@ class PerceptionTests(unittest.TestCase):
                 simulated(reader, 6)
             marks = path/"marks.json"
             cv2.imwrite(str(path/"crop.png"), np.zeros((120, 120, 3), np.uint8))
-            marks.write_text(json.dumps([dict(image="crop.png", faces=[
+            marks.write_text(json.dumps([dict(image="crop.png", source="example", faces=[
                 dict(quad=(SQUARE*30+15).tolist(), labels="?????????")])]))
             train(path/"next", seed=20, steps=2, batch=1, workers=0, device="cpu",
                   annotations=marks, initial=path/"2.pt")
             child = LearnedReader(path/"next"/"2.pt")
             self.assertEqual(child.ancestors, [reader.training])
+            self.assertEqual(child.videos, {"example"})
             self.assertTrue(all(torch.isfinite(p).all() for p in child.model.parameters()))
             with self.assertRaisesRegex(ValueError, "overlap"):
                 simulated(child, 6)

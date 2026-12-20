@@ -77,6 +77,7 @@ class LearnedReader:
         self.model.load_state_dict(saved["model"])
         self.model.to(device).eval()
         self.device = device
+        self.videos = set(saved.get("videos", []))
         self.ancestors = [range(start, start+size) for start, size in saved.get("sources", [])]
         self.training = range(saved["seed"], saved["seed"]+saved["scenes"])
 

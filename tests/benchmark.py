@@ -49,14 +49,14 @@ def score(clip, path, counts, paths):
                 gaps=len(result["layout_recoveries"]), recovered_paths=result["recovered_paths"])
 
 
-def compare(root, baseline, candidate):
+def compare(root, baseline, candidate, *, same_tracker=False):
     reports = {}
     for clip, before, after in pairs(root, baseline, candidate):
         sig, counts = coverage(before)
         other, current = coverage(after)
         if sig != other:
             raise ValueError("Expected identical video, length, stride and frame rate")
-        a = score(clip, before, counts, False)
+        a = score(clip, before, counts, same_tracker)
         b = score(clip, after, current, True)
         reports[clip.name] = dict(baseline=a, candidate=b)
     totals = {}
@@ -73,8 +73,9 @@ if __name__ == "__main__":
     parser.add_argument("--root", type=Path, default=Path("local-data/cubed-v1/captures"))
     parser.add_argument("--output", type=Path)
     parser.add_argument("--strict", action="store_true", help="Fail on any unmatched candidate update")
+    parser.add_argument("--same-tracker", action="store_true", help="Use current move checks in both runs")
     args = parser.parse_args()
-    report = compare(args.root, args.baseline, args.candidate)
+    report = compare(args.root, args.baseline, args.candidate, same_tracker=args.same_tracker)
     if args.output:
         with args.output.open("x") as dest:
             json.dump(report, dest, indent=2)

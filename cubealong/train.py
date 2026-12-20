@@ -1,6 +1,7 @@
 """Train a small color and face detector with optional annotated local crops."""
 
 import argparse
+import json
 from pathlib import Path
 from time import monotonic
 
@@ -77,6 +78,9 @@ def train(path, *, seed, steps, batch, workers, device, annotations=None, initia
     data = Scenes(seed, steps*batch, annotations)
     parent = torch.load(initial, map_location="cpu", weights_only=True) if initial else None
     sources = [] if parent is None else [*parent.get("sources", []), (parent["seed"], parent["scenes"])]
+    videos = set(parent.get("videos", [])) if parent else set()
+    if annotations:
+        videos.update(row["source"] for row in json.loads(annotations.read_text()) if "source" in row)
     cuda = device == "cuda"
     loader = DataLoader(data, batch_size=batch, num_workers=workers, pin_memory=cuda)
     model = Perception().to(device, memory_format=torch.channels_last)
@@ -106,7 +110,8 @@ def train(path, *, seed, steps, batch, workers, device, annotations=None, initia
         if step % 100 == 0 or step in (1, steps):
             print(step, round(monotonic()-start, 1), [round(x, 4) for x in losses.tolist()], flush=True)
         if step % 1000 == 0 or step == steps:
-            checkpoint = dict(model=model.state_dict(), seed=seed, scenes=step*batch, sources=sources)
+            checkpoint = dict(model=model.state_dict(), seed=seed, scenes=step*batch, sources=sources,
+                              videos=sorted(videos))
             torch.save(checkpoint, path/f"{step}.pt")
 
 
