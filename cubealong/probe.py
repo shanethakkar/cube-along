@@ -11,7 +11,7 @@ from .bridge import GridMemory
 from .calibration import GUIDE, NAMES, ORDER, GuidedScan
 from .faces import CENTERS, GridReader, project_grid
 from .geometry import COLORS, SOLVED, moved
-from .model_view import CubeView, ModelPanel
+from .model_view import CubeView, ModelPanel, change_hint
 from .motion import Motion
 from .recording import Recording
 from .settled import SettledTracker
@@ -121,6 +121,7 @@ class Probe:
     def __init__(self, scan=None, *, temporal=False):
         self.tracker = TemporalTracker(scan) if temporal else SettledTracker(scan)
         self.motion = Motion()
+        self.flow = None
         self.start = read_scan(scan) if scan is not None else SOLVED
         self.model = CubeView(self.start)
         self.counts = Counter()
@@ -136,8 +137,8 @@ class Probe:
         self.last_instruction = None
 
     def step(self, ms, faces, image=None):
-        flow = self.motion.step(ms, image, faces) if image is not None else None
-        sample = self.tracker.step(ms, faces, flow)
+        self.flow = self.motion.step(ms, image, faces) if image is not None else None
+        sample = self.tracker.step(ms, faces, self.flow)
         sample["view"] = visibility(sample, len(faces))
         self.views[sample["view"]] += 1
         self.grids[len(faces)] += 1
@@ -168,6 +169,9 @@ class Probe:
             return sample, "View lost", guidance(sample)
         self.lost_since = None
         if decision == "uncertain":
+            if sample.get("changed_face"):
+                self.last_ready = None
+                return sample, "Possible change", change_hint(sample["changed_face"])
             if (self.last_ready is not None and ms-self.last_ready < 250
                     and not sample.get("possible") and not sample["conflicts"]):
                 return sample, *self.last_instruction
@@ -478,7 +482,8 @@ class Window:
             phase = self.phase+1 if self.baseline else None
             if self.recording is not None:
                 try:
-                    self.recording.write(image, ms, sample, self.probe.moves, phase)
+                    self.recording.write(image, ms, sample, self.probe.moves, phase,
+                                         faces=faces if self.temporal else None, flow=self.probe.flow)
                 except OSError:
                     self.finish_recording(failed=True)
             self.photo = ImageTk.PhotoImage(preview(image, faces, sample.get("suspect", ())))

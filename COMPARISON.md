@@ -263,6 +263,8 @@ The experimental webcam path starts from the same calibrated scan. It compares s
 
 For each of the 18 legal outer turns, the tracker scores different onset times against an unchanged cube over the last 450 ms. It uses a weighted log score from color votes, with much lower weight for undecided patches. These scores are heuristic, not calibrated probabilities. A turn requires repeated changes at distinct stickers, a margin over rivals and supporting evidence from a directly registered view. The existing short two-turn search still requires an observed intermediate change. Possible hidden turns require repeated direct evidence to rule out. Lesson prompts never enter the scores.
 
+While two detected grids remain visible, the experimental tracker can now retain partial readings for a first turn even if neither center is readable. Only a unique orientation within about 24 degrees of a direct observation from the last 350 ms is eligible. A later view with two direct centers must distinguish the ordered pair from every other pair, single turn and no change by at least two repeatedly visible stickers. The first turn also needs repeated evidence of a distinct intermediate layout. Projected grids are excluded from this recovery path.
+
 ### Development results
 
 Same calibrated proxy and isolated windows on `bef12b32` as the [motion and history checks](#reproduce-motion-and-history-checks). Each window starts with a known state. Some windows overlap.
@@ -276,7 +278,11 @@ Timing uses frame timestamps from labeled onset to confirmation in exact windows
 
 On the three [uninterrupted speed solves](#uninterrupted-speed-solves), both probes with proxy colors matched only the first move of `0565964f` and none on the other two. The experimental tracker asked to rescan at frame 1432 on the first, never locked on `4a465bd7` and acquired a grip without confirming moves on `4c1330a4`. Neither probe reliably follows a fast solve. Across synthetic seeds 71 and 2026 the experimental path recovered 203/216 occluded turns and withheld all 648 regrips, hidden changes and noisy idle trials. These tests supply synthetic observations.
 
+A separate synthetic check at a fixed three-face angle starts from a solved cube and a scrambled cube. For each start it tries all 270 ordered turn pairs on different faces. At 25 frames per second the intermediate layout is visible for four frames with all centers blank, followed by eight clear frames. The earlier experimental tracker withheld all 540 pairs. With recovery enabled, 432 were exact and 108 were withheld. When the four intermediate frames contained no grids, both versions withheld all 540. The test supplies exact corners and sticker readings. The public single and pair counts above stayed unchanged.
+
 ### Reproduce the comparison
+
+Run `PYTHONPATH=. .venv/bin/python tests/check_interrupted.py` for the synthetic pairs.
 
 After the default [tracking setup](README.md#perspective-grids-and-pose), run from the project root. Use `--cuda` with the GPU environment for the first corner extraction if desired.
 

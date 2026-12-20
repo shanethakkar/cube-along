@@ -22,6 +22,71 @@ from test_scan import grids
 
 
 class TemporalTests(unittest.TestCase):
+    def test_interrupted_pair_requires_a_distinct_intermediate_and_clear_endpoint(self):
+        middle = moved(SOLVED, "U")
+        end = moved(middle, "R'")
+        for mode in ("missing centers", "no grids", "one frame", "projected",
+                     "contradictory center", "gap", "projected endpoint"):
+            with self.subTest(mode=mode):
+                probe = Probe(temporal=True)
+                for i in range(6):
+                    probe.step(i*40, faces(SOLVED))
+                partial = faces(middle)
+                for face in partial:
+                    face.stickers = face.stickers[:4]+"?"+face.stickers[5:]
+                if mode == "projected":
+                    partial[1].projected = True
+                if mode == "contradictory center":
+                    front = partial[0]
+                    front.stickers = front.stickers[:4]+"B"+front.stickers[5:]
+                for i in range(6, 10):
+                    hidden = mode == "no grids" or (mode == "one frame" and i != 8)
+                    probe.step(i*40, [] if hidden else partial)
+                self.assertFalse(probe.moves)
+                target = faces(end)
+                target[1].projected = mode == "projected endpoint"
+                for i in range(10, 14):
+                    row, title, _ = probe.step(i*40 + (400 if mode == "gap" else 0), target)
+                    if i < 13:
+                        self.assertFalse(probe.moves)
+                if mode == "missing centers":
+                    self.assertTrue(row["recovered_pair"])
+                    self.assertEqual(probe.moves, ["U", "R'"])
+                    self.assertEqual(probe.model.state, end)
+                    self.assertEqual(title, "Check mismatch")
+                else:
+                    self.assertFalse(probe.moves)
+                    self.assertEqual(probe.model.state, SOLVED)
+
+    def test_one_face_change_requests_another_side_without_confirming(self):
+        probe = Probe(temporal=True)
+        for i in range(6):
+            probe.step(i*40, faces(SOLVED))
+        partial = faces(SOLVED, one=True)
+        partial[0].stickers = "RR??F?U??"
+        for i in range(6, 13):
+            sample, title, hint = probe.step(i*40, partial)
+            if i < 9:
+                self.assertNotIn("changed_face", sample)
+        self.assertEqual(title, "Possible change")
+        self.assertIn("green", hint)
+        self.assertEqual(sample["decision"], "uncertain")
+        self.assertFalse(probe.model.history)
+        partial[0].stickers = "R???F?F??"
+        self.assertNotIn("changed_face", probe.step(520, partial)[0])
+        self.assertEqual(probe.step(560, faces(SOLVED))[1], "Grip found")
+
+    def test_a_rotated_matching_grid_is_not_a_change(self):
+        tracker = TemporalTracker(grids(START))
+        for i in range(6):
+            tracker.step(i*40, faces(START))
+        partial = faces(START, one=True)
+        cells = np.array(list(partial[0].stickers)).reshape(3, 3)
+        partial[0].stickers = "".join(np.rot90(cells).ravel())
+        for i in range(6, 20):
+            self.assertNotIn("changed_face", tracker.step(i*40, partial))
+        self.assertFalse(tracker.moves)
+
     def test_unexpected_second_turn_is_reported_instead_of_undo(self):
         probe = Probe(grids(START), temporal=True)
         one = moved(START, "R")

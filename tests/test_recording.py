@@ -39,6 +39,35 @@ class RecordingTests(unittest.TestCase):
                 self.assertEqual([r["ms"] for r in rows], [0, 50, 130])
                 self.assertEqual([r["estimates"] for r in rows], [[], [], ["R"]])
                 self.assertEqual(rows[-1]["phase"], 3)
+                self.assertNotIn("faces", rows[-1])
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and all(importlib.util.find_spec(m)
+                         for m in ("numpy", "cv2", "PIL")), "Requires FFmpeg and vision dependencies")
+    def test_replay_reads_measurements_independently_of_prompts_and_estimates(self):
+        import numpy as np
+        from check_webcam_log import replay
+        from cubealong.calibration import ORDER
+        from cubealong.geometry import SOLVED, moved
+        from cubealong.motion import Flow
+        from test_intelligence import faces
+
+        image = np.zeros((768, 432, 3), np.uint8)
+        with tempfile.TemporaryDirectory() as root:
+            recorder = Recording(Path(root))
+            for i in range(14):
+                grids = faces(SOLVED if i < 6 else moved(SOLVED, "U"))
+                for grid in grids:
+                    grid.votes = np.eye(6)[[ORDER.index(c) for c in grid.stickers]]
+                recorder.write(image, 500+i*40, dict(view="Test", decision="uncertain"),
+                               ["L"], 4, faces=grids, flow=Flow(False))
+            path = recorder.close().parent/"frames.jsonl"
+            lines = path.read_text().splitlines()
+            row = json.loads(lines[0])
+            self.assertFalse(row["flow"]["moving"])
+            self.assertEqual(len(row["faces"][0]["votes"]), 9)
+            self.assertEqual(list(replay(lines)), [(360, ["U"])])
+            with self.assertRaisesRegex(ValueError, "lacks live measurements"):
+                list(replay(['{"estimates": []}']))
 
 
 @unittest.skipUnless(os.environ.get("DISPLAY") and all(importlib.util.find_spec(m)

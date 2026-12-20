@@ -1,5 +1,6 @@
 """Save an explicitly requested local replay of the camera crop and estimates."""
 
+from dataclasses import asdict
 import json
 from pathlib import Path
 import subprocess
@@ -32,12 +33,23 @@ class Recording:
             self.log.close()
             raise
 
-    def write(self, image, ms, sample, moves, phase=None):
+    def write(self, image, ms, sample, moves, phase=None, *, faces=None, flow=None):
         if self.first is None:
             self.first = ms
         self.encoder.stdin.write(image.tobytes())
         row = dict(frame=self.frames, ms=ms-self.first, phase=phase, view=sample["view"],
                    decision=sample["decision"], estimates=moves)
+        if faces is not None:
+            # Preserve the tracker inputs before video compression. The scan
+            # and its calibration samples stay in memory.
+            row["flow"] = asdict(flow) if flow else None
+            row["faces"] = []
+            for face in faces:
+                grid = dict(confidence=float(face.confidence), corners=face.corners.tolist(),
+                            stickers=face.stickers, projected=face.projected)
+                if face.votes is not None:
+                    grid["votes"] = face.votes.tolist()
+                row["faces"].append(grid)
         print(json.dumps(row), file=self.log)
         self.frames += 1
 

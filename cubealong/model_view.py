@@ -48,6 +48,10 @@ def describe(move, grip):
     return face+move[1:], f"{LABELS[face]} ({color}) · {direction}"
 
 
+def change_hint(face):
+    return f"Keep {NAMES[face]} visible. Tilt to show another center before turning again."
+
+
 def surfaces():
     """Build plastic faces and rounded sticker insets on the 26 visible cubies."""
     for center in product((-1, 0, 1), repeat=3):
@@ -244,6 +248,8 @@ class ModelPanel:
         clear = current and not model.partial and sample["decision"] == "ready"
         if sample["decision"] == "rescan":
             status = "State unclear · rescan"
+        elif sample.get("changed_face"):
+            status = "Possible change"
         elif not current:
             status = "Holding last grip"
         elif model.partial:
@@ -257,6 +263,8 @@ class ModelPanel:
                   "Turn names follow your grip when each move is detected.")
         if not clear:
             detail = "Last confirmed layout. Show two centers to check for missed turns."
+        if sample.get("changed_face") and sample["decision"] == "uncertain":
+            detail = change_hint(sample["changed_face"])
         self.canvas.itemconfigure(self.detail, text=detail)
         self.canvas.delete("centers")
         centers = model.centers()

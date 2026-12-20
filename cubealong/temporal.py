@@ -34,7 +34,7 @@ class Orientation:
     """Resolve the physical 3D axes and carry them across short partial views."""
 
     def __init__(self):
-        self.rotation = self.anchor = None
+        self.rotation = self.direct_rotation = self.anchor = None
 
     def register(self, ms, pose, fits, states, direct):
         if not len(fits):
@@ -61,6 +61,7 @@ class Orientation:
             self.rotation = rotations[choice]
             if direct:
                 self.anchor = ms
+                self.direct_rotation = self.rotation
         return fits[choice], continued
 
 
@@ -112,6 +113,110 @@ class TurnWindow:
         return options, (move, np.where(verified, states[move], 0))
 
 
+class InterruptedPair:
+    """Check partial intermediate grids against a later, directly registered pair of faces."""
+
+    def __init__(self):
+        self.partial = deque()
+        self.direct = deque()
+
+    def clear(self):
+        self.partial.clear()
+        self.direct.clear()
+
+    def remember(self, ms, pose, grip):
+        # With both grids still fitted, their geometry can bridge a brief
+        # center dropout. Never advance the grip or copy any old colors.
+        if (grip.anchor is None or ms-grip.anchor > 350 or len(pose.faces) < 2
+                or any(face.projected for face in pose.faces)):
+            return
+        rotations = pose.rotation @ ROTATIONS.transpose(0, 2, 1)
+        cosines = ((grip.direct_rotation*rotations).sum(axis=(1, 2))-1)/2
+        near = np.flatnonzero(cosines > .91)
+        if len(near) != 1:
+            return
+        reading = pose.colors[CANONICAL[near[0]]]
+        centers = reading[CENTER]
+        if np.any((centers != 0) & (centers != np.arange(1, 7))):
+            return
+        while self.partial and ms-self.partial[0][0] > 350:
+            self.partial.popleft()
+        self.partial.append((ms, reading))
+        self.direct.clear()
+
+    def recover(self, ms, states, colors, costs):
+        if not costs[0] or not self.partial or ms-self.partial[-1][0] > 600:
+            self.clear()
+            return
+        while self.direct and ms-self.direct[0][0] > 300:
+            self.direct.popleft()
+        self.direct.append((ms, colors))
+        if len(self.direct) < 4 or ms-self.direct[0][0] < 120 or not costs.min():
+            return
+
+        # The endpoint must distinguish the ordered pair from doing
+        # nothing, every single turn and all other pairs by two stickers.
+        after = np.stack([c for _, c in self.direct])
+        seen = np.count_nonzero(after, axis=0) >= 2
+        reading = after.max(axis=0)
+        if np.any((after != 0) & (after != reading)):
+            return
+        paths = states[:, PERMUTATIONS]
+        margin = (paths[:, :, seen] != reading[seen]).sum(axis=2)
+        candidates = np.argwhere(margin < 2)
+        if len(candidates) != 1:
+            return
+        first, second = candidates[0]
+        middle, final = states[first], paths[first, second]
+        if (not first or not second or ACTIONS[first][0] == ACTIONS[second][0]
+                or np.any((reading != 0) & (reading != final))
+                or np.count_nonzero(seen & (middle != final)) < 3):
+            return
+
+        # Require a distinct intermediate observation before that endpoint.
+        # A single stray patch cannot create a second turn.
+        start = self.direct[0][0]
+        prior = [(t, c) for t, c in self.partial if 0 < start-t <= 350]
+        if len(prior) < 2 or start-prior[-1][0] > 250:
+            return
+        before = np.stack([c for _, c in prior])
+        errors = np.count_nonzero((before != 0) & (before != middle), axis=1)
+        support = np.flatnonzero(errors <= 1)
+        if len(support) < 2 or prior[support[-1]][0]-prior[support[0]][0] < 40:
+            return
+        verified = (before[support] == middle).sum(axis=0) >= 2
+        if (np.count_nonzero(verified & (states[0] != middle)) >= 3
+                and np.count_nonzero(verified & (middle != final)) >= 2):
+            return (ACTIONS[first], ACTIONS[second]), final.copy()
+
+
+class PartialChange:
+    """Ask for a second side when a lone face disagrees in every possible roll."""
+
+    def __init__(self):
+        self.frames = deque()
+
+    def observe(self, ms, pose, fits, state):
+        if len(fits) != 4 or len(pose.faces) != 1 or pose.faces[0].projected:
+            self.frames.clear()
+            return
+        slots = pose.cells[0]
+        reading = pose.colors[slots]
+        center = reading[4]
+        while self.frames and (ms-self.frames[0][0] > 350 or self.frames[0][1][4] != center):
+            self.frames.popleft()
+        self.frames.append((ms, reading))
+        if len(self.frames) < 3 or ms-self.frames[0][0] < 100:
+            return
+        # Require the same two or more changed stickers in several frames.
+        # Do not vote on a turn or use the apparent roll to break a tie.
+        repeated = (np.stack([c for _, c in self.frames]) == reading).sum(axis=0) >= 3
+        known = repeated & (reading != 0)
+        expected = state[SLOTS[fits][:, slots]]
+        if np.all(np.count_nonzero((expected != reading) & known, axis=1) >= 2):
+            return FACES[center]
+
+
 class TemporalTracker:
     """Live alternative to SettledTracker. Never takes a target move as input."""
 
@@ -124,6 +229,8 @@ class TemporalTracker:
         self.window = TurnWindow()
         self.hidden = HiddenTurn()
         self.pair = TurnPair()
+        self.interrupted = InterruptedPair()
+        self.change = PartialChange()
         self.slots = self.slide = self.last_seen = self.conflict = None
 
     def commit(self, sample, moves, state):
@@ -132,6 +239,9 @@ class TemporalTracker:
         self.window.clear()
         self.hidden.clear()
         self.pair.clear()
+        self.interrupted.clear()
+        self.change.frames.clear()
+        sample.pop("changed_face", None)
         self.slide = self.conflict = None
         sample.update(status="tracked", decision="ready", conflicts=0, pending=[], possible=[])
         return sample
@@ -152,6 +262,12 @@ class TemporalTracker:
             if move:
                 self.slide = ms, move
         self.slots = None
+        if self.locked:
+            changed = self.change.observe(ms, pose, fits, self.state)
+            if changed:
+                sample.update(changed_face=changed, status="uncertain")
+        if self.locked and len(fits) != 1 and sample["visible"] >= 4:
+            self.interrupted.remember(ms, pose, self.grip)
         if not len(fits) or sample["visible"] < 5:
             return sample
         states = self.state[PERMUTATIONS]
@@ -183,6 +299,8 @@ class TemporalTracker:
 
         if direct and sample["visible"] >= 10:
             pair = self.pair.observe(ms, states, colors, costs)
+            if not pair:
+                pair = self.interrupted.recover(ms, states, colors, costs)
             if pair and not self.hidden.possible.any():
                 sample["recovered_pair"] = True
                 return self.commit(sample, *pair)

@@ -66,11 +66,21 @@ Try the same guided check with `--temporal`. The default remains available for c
 
 The tracker compares recent sticker readings against different legal turns and possible start times. An amber outline means it briefly followed a side from the last detected pair. It samples that side again in each new frame. A projected grid alone cannot confirm a turn. When uncertain, pause and tilt the whole cube to show another center. This experiment is intended for slow turns. It can miss changes and lose the state during a sequence. See the [replay results and optional model experiments](COMPARISON.md#tracking-across-frames).
 
+If the centers briefly disappear between two quick turns, the experimental tracker can use the visible grids to check the first turn once both centers return. **Possible change** means a single face repeatedly disagrees with the remembered layout in all four orientations. Keep that face visible and tilt the whole cube to reveal another center before twisting a layer. The warning alone leaves the move history unchanged.
+
 ### Optional local recording
 
 Recording starts off each time. With FFmpeg and libx264 installed, click **Record** during the turn check to save a silent copy of the 432 × 768 center crop without overlays. In guided mode the button becomes available after **Check a turn**. Look for the red **RECORDING** banner. **Stop recording** saves the clip and leaves the camera running. **Stop camera** or Escape also finishes the recording.
 
 Each recording gets a new private folder under `recordings/` in the project. The terminal prints its location. The folder contains `camera.mp4` and `frames.jsonl` with elapsed milliseconds, test step, visibility, decision and estimated move history for each frame. A clip may include faces or surroundings. The probe has no audio input or network upload, and recordings are ignored by Git. The six-face calibration stays in memory. Remove a clip's folder to delete both files.
+
+With `--temporal`, clicking **Record** also saves grid corners, sticker labels, color votes, projection flags and motion estimates in the same local log. To replay those measurements, start recording while the cube is solved and before the first move. Replace the example folder with the recording directory printed by the probe.
+
+```bash
+PYTHONPATH=. .venv/bin/python tests/check_webcam_log.py recordings/check-EXAMPLE
+```
+
+This prints fixed-center estimates and times from a fresh tracker. It ignores lesson prompts and previously logged estimates. The replay starts without any tracking history from before recording began. Older videos lack these measurements.
 
 For a four-step baseline, run the following command. After scanning, click **Next step** or press **Space** to advance through a natural grip, whole-cube rotation, individual turns and a pair of turns. Advance manually even if a turn is missed or the tracker loses the cube. The prompts do not influence recognition. On step four, click **Finish and stop camera**. Recording remains optional.
 
@@ -85,6 +95,7 @@ Run the camera-free checks after the setup above. See the [recording benchmarks]
 .venv/bin/python -m unittest discover -s tests
 PYTHONPATH=. .venv/bin/python tests/check_angles.py --seed 71
 PYTHONPATH=. .venv/bin/python tests/check_angles.py --seed 2026
+PYTHONPATH=. .venv/bin/python tests/check_interrupted.py
 ```
 
 ## Reconstruct a solve from a recording
