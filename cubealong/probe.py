@@ -1,4 +1,4 @@
-"""A local, opt-in webcam check with a solved cube. No video or audio is saved."""
+"""A local, opt-in webcam check with a solved cube or a guided scan. No video or audio is saved."""
 
 import argparse
 from collections import Counter
@@ -7,22 +7,23 @@ from time import monotonic
 import cv2
 from PIL import Image, ImageDraw
 
-from .faces import CENTERS, GridReader
+from .calibration import GUIDE, NAMES, ORDER, GuidedScan
+from .faces import CENTERS, GridReader, project_grid
 from .geometry import COLORS, SOLVED, moved
-from .tracking import Tracker
+from .settled import SettledTracker
+from .scan import TOP, read_scan
 
 BG = "#0B101B"
 TEXT = "#F3F6FA"
 MINT = "#64E4C5"
 AMBER = "#FFC174"
 MUTED = "#A8B6CA"
-CENTERS_BY_NAME = dict(U="white", R="red", F="green", D="yellow", L="orange", B="blue")
 
 
 def turn_label(move):
     """The letter names a center color even when the player changes grip."""
     direction = {"": "clockwise", "'": "counterclockwise", "2": "half turn"}[move[1:]]
-    return f"{CENTERS_BY_NAME[move[0]].capitalize()} center · {direction}"
+    return f"{NAMES[move[0]].capitalize()} center · {direction}"
 
 
 def center_view(frame):
@@ -56,6 +57,8 @@ def visibility(sample, grids):
         return "Only one face fits"
     if sample["status"] == "lost":
         return "Grip unclear"
+    if sample.get("ambiguous"):
+        return "Show another side"
     if sample["conflicts"]:
         return "Colors disagree"
     if sample["visible"] < 10:
@@ -66,16 +69,16 @@ def visibility(sample, grids):
 class Probe:
     """Timestamp observations in milliseconds so dropped frames count as gaps."""
 
-    def __init__(self):
-        self.tracker = Tracker(1000, [], require_multiface=True)
+    def __init__(self, scan=None):
+        self.tracker = SettledTracker(scan)
+        self.start = read_scan(scan) if scan is not None else SOLVED
         self.counts = Counter()
         self.views = Counter()
         self.grids = Counter()
         self.first_pause = None
         self.locked = False
-        self.streak = 0
         self.covered = False
-        self.state = SOLVED
+        self.state = self.start
         self.moves = []
         self.lost_since = None
         self.last_ready = None
@@ -90,32 +93,23 @@ class Probe:
         if decision == "rescan" and self.locked and self.first_pause is None:
             self.first_pause = ms
         self.counts[decision] += 1
+        self.locked = self.tracker.locked
+        if decision == "rescan":
+            return sample, "State unclear", "Show another angle. If the view still disagrees, restart the check."
         if not self.locked:
-            if self.tracker.beam.paths[0] or decision == "rescan":
-                # Ignore apparent turns while the user is still positioning
-                # the solved cube. Never reset this way once tracking starts.
-                self.tracker = Tracker(1000, [], require_multiface=True)
-                self.streak = 0
-            else:
-                self.streak = self.streak + 1 if decision == "ready" else 0
-            self.locked = self.streak >= 3
-            if not self.locked:
-                hint = "Hold a solved cube in the center. Tilt it so two or three faces are visible."
-                return sample, "Finding starting grip", hint
-        for event in self.tracker.confirmations.events[len(self.moves):]:
-            self.moves.append(event["move"])
-            self.state = moved(self.state, event["move"])
+            return sample, "Finding starting grip", "Hold the starting cube still. Show two or three faces and their centers."
+        for move in self.tracker.moves[len(self.moves):]:
+            self.moves.append(move)
+            self.state = moved(self.state, move)
             self.covered = False
             self.last_ready = None
-        if decision == "rescan":
-            return sample, "Tracking paused", "Return the cube to solved and restart the check."
         # Keep the instruction legible through brief dropouts. The live
         # visibility label and amber indicator still reflect each frame.
         if sample["status"] == "lost":
             self.last_ready = None
             if self.lost_since is None:
                 self.lost_since = ms
-            if ms - self.lost_since >= 300 and len(self.moves) >= 2 and self.state == SOLVED:
+            if ms - self.lost_since >= 300 and len(self.moves) >= 2 and self.state == self.start:
                 self.covered = True
             return sample, "View lost", "Show two or three faces again and hold still."
         self.lost_since = None
@@ -134,20 +128,23 @@ class Probe:
         if not self.moves:
             return "Grip found", "Turn any one face a quarter turn. Pause so we can check it."
         if self.moves[0].endswith("2") or len(self.moves) > 2 or (
-                len(self.moves) == 2 and self.state != SOLVED):
-            return "Check mismatch", "I didn’t see one turn and its undo. Check the center color and restart from solved."
+                len(self.moves) == 2 and self.state != self.start):
+            return "Check mismatch", "I didn’t see one turn and its undo. Check the center color and restart the check."
         if len(self.moves) == 1:
             return "Turn detected", "Check the center color below. Turn the same face back, then hold still."
         if not self.covered:
-            return "Back to solved", "Cover the cube for one second. Uncover it without turning a layer."
+            return ("Back to solved" if self.start == SOLVED else "Back to start"), "Cover the cube for one second. Uncover it without turning a layer."
         return "View recovered", "Check the dots and moves against your cube. Stop when finished."
 
 
 class Window:
-    def __init__(self, root, reader, device):
+    def __init__(self, root, reader, device, *, guided=False):
         import tkinter as tk
         self.root, self.reader, self.device = root, reader, device
         self.capture = self.timer = None
+        self.guided = guided
+        self.automatic = True
+        self.scan = self.palette = None
         root.title("CubeAlong  /  Webcam check")
         root.configure(bg=BG)
         root.resizable(False, False)
@@ -167,18 +164,137 @@ class Window:
 
         label("CUBEALONG    /    CAMERA CHECK", 12, MINT, True)
         self.status = label("Camera off", 23, TEXT, True)
-        self.hint = label("Start with a solved cube. The preview shows the center of the camera image.", 15)
+        self.hint = label("Start with a solved or scrambled cube. Scan six faces without turning a layer."
+                          if guided else "Start with a solved cube. The preview uses the center of the image.", 15)
         self.stats = label("", 12, MUTED)
-        label("ESTIMATED TURNS", 11, MUTED, True)
+        self.caption = label("ESTIMATED TURNS", 11, MUTED, True)
         self.history = label("—", 18, MINT, True)
         self.latest = label("", 12, MUTED)
+        self.action = tk.Button(side, command=self.accept, bg=MINT, fg=BG,
+                                font=("DejaVu Sans", 13, "bold"), pady=6)
         self.button = tk.Button(side, command=self.toggle, text="Start camera",
                                 bg=MINT, fg=BG, font=("DejaVu Sans", 14, "bold"), pady=9)
         self.button.pack(side="bottom", fill="x", pady=(12, 0))
         tk.Label(side, text="Local only  •  No recording  •  Esc closes", bg=BG,
                  fg=MUTED, font=("DejaVu Sans", 12)).pack(side="bottom")
         root.bind("<Escape>", self.close)
+        root.bind("c", self.accept)
+        root.bind("a", self.auto_mode)
+        self.video.bind("<Button-1>", self.retake)
         root.protocol("WM_DELETE_WINDOW", self.close)
+
+    def retake(self, event):
+        if self.scan is None or not 526 <= event.y < 590:
+            return
+        index = (event.x - 9)//54
+        if 0 <= index < 6 and ORDER[index] in self.scan.readings:
+            self.scan.select(ORDER[index])
+            self.stats.configure(text="")
+            self.show_scan()
+
+    def auto_mode(self, event=None):
+        if self.scan is not None and self.scan.face is not None:
+            self.automatic = True
+            self.scan.select(self.scan.face)
+            self.show_scan()
+
+    def accept(self, event=None):
+        if self.scan is None:
+            return
+        if self.scan.face is None:
+            if self.scan.palette is None:
+                return
+            self.probe = Probe(self.scan.scan)
+            self.palette = self.scan.palette
+            self.scan = None
+            self.start = monotonic()
+            self.action.pack_forget()
+            self.caption.configure(text="ESTIMATED TURNS")
+            self.latest.configure(text="")
+            self.video.delete("scan")
+            self.video.delete("outline")
+            return
+        if self.automatic:
+            self.automatic = False
+            self.scan.select(self.scan.face)
+            self.show_scan()
+            return
+        try:
+            self.scan.capture(self.elapsed())
+        except ValueError as error:
+            self.stats.configure(text=str(error), fg=AMBER)
+            return
+        self.stats.configure(text="")
+        self.show_scan()
+
+    def elapsed(self):
+        return round(1000*(monotonic()-self.start))
+
+    def show_scan(self):
+        canvas, scan = self.video, self.scan
+        canvas.delete("scan")
+        self.caption.configure(text="")
+        self.history.configure(text="")
+        self.latest.configure(text="Click a face below the preview to retake it.")
+        if scan.face is not None:
+            face = scan.face
+            self.status.configure(text=f"{NAMES[face].capitalize()} center", fg=TEXT)
+            instructions = ("Rotate the whole cube. Pause for automatic capture."
+                            if self.automatic else "Align the dots and press C. Press A for auto mode.")
+            self.hint.configure(text=f"Show {NAMES[face]} to the camera with {NAMES[TOP[face]]} on top. "
+                                + instructions)
+            self.action.configure(text="Use fixed guide" if self.automatic else "Capture face  ·  C",
+                                  state="normal")
+            canvas.create_rectangle(0, 0, 342, 46, fill=BG, outline="", tags="scan")
+            canvas.create_text(171, 23, text=f"{NAMES[TOP[face]].upper()} ON TOP",
+                               fill=TEXT, font=("DejaVu Sans", 12, "bold"), tags="scan")
+        else:
+            ok = scan.palette is not None
+            self.status.configure(text="Review colors" if ok else "Recheck faces", fg=MINT if ok else AMBER)
+            self.hint.configure(text="The scan is physically possible. Compare all six grids with your cube."
+                                if ok else scan.error)
+            self.action.configure(text="Check a turn  ·  C" if ok else "Choose a face to retake",
+                                  state="normal" if ok else "disabled")
+        canvas.create_rectangle(0, 490, 342, 608, fill=BG, outline="", tags="scan")
+        canvas.create_text(171, 508, text=f"{len(scan.readings)} of 6 faces captured",
+                           fill=TEXT, font=("DejaVu Sans", 11), tags="scan")
+        for i, face in enumerate(ORDER):
+            x = 9 + 54*i
+            canvas.create_text(x+24, 585, text=face, fill=MINT if face == scan.face else TEXT,
+                               font=("DejaVu Sans", 11, "bold"), tags="scan")
+            for k in range(9):
+                a, b = x + 16*(k%3), 526 + 16*(k//3)
+                rgb = (42, 52, 64)
+                if scan.scan:
+                    rgb = COLORS.get(scan.scan[face][k], (95, 95, 95))
+                elif face in scan.readings:
+                    rgb = scan.readings[face][k][::-1]
+                canvas.create_rectangle(a, b, a+14, b+14, outline="", tags="scan",
+                                        fill="#%02x%02x%02x" % tuple(map(int, rgb)))
+
+    def scan_frame(self, image, ms):
+        scan = self.scan
+        self.video.delete("outline")
+        if scan.face is None:
+            return
+        corners = GUIDE
+        if self.automatic:
+            face = scan.face
+            corners, message = scan.auto(ms, image, self.reader.detect(image))
+            self.stats.configure(text=message, fg=AMBER if scan.blocked else MUTED)
+            if face != scan.face:
+                self.show_scan()
+                return
+        else:
+            scan.observe(ms, image)
+        if corners is not None:
+            scale = 342/432
+            self.video.create_polygon(*(corners*scale).ravel().tolist(), outline=MINT,
+                                      fill="", width=2, tags="outline")
+            for k, (x, y) in enumerate(project_grid(corners, CENTERS)*scale):
+                color = AMBER if k in scan.blocked else TEXT
+                self.video.create_oval(x-5, y-5, x+5, y+5, outline=BG, fill=color, tags="outline")
+            self.video.tag_raise("scan")
 
     def toggle(self):
         if self.capture is not None:
@@ -198,6 +314,11 @@ class Window:
         self.button.configure(text="Stop camera", bg=AMBER)
         self.history.configure(text="—")
         self.latest.configure(text="")
+        if self.guided:
+            self.automatic = True
+            self.scan = GuidedScan()
+            self.action.pack(fill="x", pady=(4, 6))
+            self.show_scan()
         self.tick()
 
     def tick(self):
@@ -208,9 +329,15 @@ class Window:
             if not ok:
                 self.stop("Camera disconnected. Check the device and try again.")
                 return
-            ms = round(1000*(monotonic()-self.start))
+            ms = self.elapsed()
             image = center_view(frame)
-            faces = self.reader(image)
+            if self.scan is not None:
+                self.scan_frame(image, ms)
+                self.photo = ImageTk.PhotoImage(preview(image, []))
+                self.video.itemconfigure(self.item, image=self.photo)
+                self.timer = self.root.after(15, self.tick)
+                return
+            faces = self.reader(image, palette=self.palette) if self.palette else self.reader(image)
             sample, title, hint = self.probe.step(ms, faces)
             self.photo = ImageTk.PhotoImage(preview(image, faces))
             self.video.itemconfigure(self.item, image=self.photo)
@@ -219,7 +346,8 @@ class Window:
             self.hint.configure(text=hint)
             fps = self.probe.counts.total()/max(.001, monotonic()-self.start)
             faces_seen, visible = sample["faces"], sample.get("visible", 0)
-            self.stats.configure(text=f"{sample['view']}\n{faces_seen} faces   /   {visible} stickers   /   {fps:.1f} fps")
+            noun = "face" if faces_seen == 1 else "faces"
+            self.stats.configure(fg=MUTED, text=f"{sample['view']}\n{faces_seen} {noun}   /   {visible} stickers   /   {fps:.1f} fps")
             self.history.configure(text="  ".join(self.probe.moves[-8:]) or "—")
             if self.probe.moves:
                 self.latest.configure(text=turn_label(self.probe.moves[-1]))
@@ -228,16 +356,25 @@ class Window:
             self.stop("Preview stopped because tracking failed. Check the terminal.")
             raise
 
-    def stop(self, message="Camera off. Return to solved before restarting."):
+    def stop(self, message=None):
+        if message is None:
+            message = "Camera off. Restart to scan again." if self.guided else "Camera off. Return to solved before restarting."
         if self.timer is not None:
             self.root.after_cancel(self.timer)
             self.timer = None
         if self.capture is not None:
             self.capture.release()
             self.capture = None
-            print("Camera off.", dict(self.probe.counts), "Confirmed", self.probe.moves, flush=True)
+            print("Camera off.", dict(self.probe.counts), "Estimated", self.probe.moves, flush=True)
             print("Readable grids per frame", dict(self.probe.grids), "Views", dict(self.probe.views),
                   "Grip found", self.probe.locked, "First pause (ms)", self.probe.first_pause, flush=True)
+        self.palette = self.scan = self.probe = None
+        self.action.pack_forget()
+        self.video.delete("scan")
+        self.video.delete("outline")
+        self.caption.configure(text="ESTIMATED TURNS")
+        if self.guided:
+            self.latest.configure(text="")
         self.video.itemconfigure(self.item, image="")
         self.photo = None
         self.status.configure(text="Camera off", fg=TEXT)
@@ -255,9 +392,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", type=int, default=0)
     parser.add_argument("--cuda", action="store_true")
+    parser.add_argument("--scan", action="store_true", help="Calibrate and read a solved or scrambled cube")
     args = parser.parse_args()
     reader = GridReader(cuda=args.cuda)
-    window = Window(tk.Tk(), reader, args.device)
+    window = Window(tk.Tk(), reader, args.device, guided=args.scan)
     try:
         window.root.mainloop()
     finally:

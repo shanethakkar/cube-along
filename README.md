@@ -2,7 +2,7 @@
 
 CubeAlong aims to help a beginner solve an ordinary 3×3 cube with a phone or webcam. The goal is a free tool with a 3D view aligned to the player, a guided solve mode and a learning mode that gradually reduces hints.
 
-Start with the camera-only reconstruction below. Separate tools let you inspect raw color detection against a sensor reference or replay synthetic turns from controlled angles. A [local webcam check](#check-a-webcam-locally) is available for a solved cube. Lessons and automatic face scanning are still ahead. See the [tracker comparison](COMPARISON.md) for optional offline decoders and their limits.
+Start with the camera-only reconstruction below. Separate tools let you inspect raw color detection against a sensor reference or replay synthetic turns from controlled angles. A [local webcam check](#check-a-webcam-locally) supports guided six-face capture and a turn-and-undo test. Lessons are still ahead. See the [tracker comparison](COMPARISON.md) for optional offline decoders and their limits.
 
 ## Perspective grids and pose
 
@@ -25,20 +25,29 @@ On six previously annotated frames the fitted cells correctly labeled 26/30 stic
 After installing tracking dependencies and downloading the face model, run the probe on a desktop with Tk and Pillow's ImageTk support. For the CUDA setup below, use `local-data/gpu/bin/python` in place of `.venv/bin/python` and add `--cuda`.
 
 ```bash
-.venv/bin/python -m cubealong.probe --device 0
+.venv/bin/python -m cubealong.probe --device 0 --scan
 ```
 
-The camera stays off until you click **Start camera**. The preview uses the middle of the camera image, without mirroring. Center a solved cube and tilt it until two or three faces are visible. Wait for **Grip found**, turn one face a quarter turn, pause, then turn it back. Cover the cube for a second and reveal it again. Compare the dots and turns against what you actually did. Hollow circles mean unreadable stickers. The test assumes a solved start and cannot verify hidden stickers. Restart from solved if it loses the state.
+The camera stays off until you click **Start camera**. The preview uses the center of the image without mirroring. Use an ordinary 3×3 with the [standard center colors](#starting-from-a-six-face-scan). Start solved or scrambled.
+
+1. Point the requested center toward the camera with the indicated neighbor on top. Rotate the whole cube without twisting a layer. Keep the face upright and visible. The outline follows the face and captures it automatically after a short steady view. Amber dots point to unclear readings.
+2. Repeat for all six sides. Compare the six small grids with your cube. Click a grid to retake just that face. The app requires a physically possible state. A legal scan can still be wrong.
+3. Click **Check a turn**. Tilt the cube so two or three faces and their centers are visible. Wait for **Grip found**. Turn one face a quarter turn, wait for the estimate, then undo it. After returning to the starting state, cover the cube for one second and reveal it without turning a layer.
+4. Compare the dots and turns with what you did. Hollow dots mean unreadable stickers. If the view disagrees, show another side and hold still. Restart the scan if the state stays unclear.
+
+If the outline never appears, click **Use fixed guide**. Line up a sticker under each dot and press **C** to capture the face. Press **A** to restore automatic capture.
+
+Omit `--scan` for a quicker check that assumes a solved cube and uses preset lighting profiles. The guided scan measures all six center colors for the current session. See the [webcam experiments](COMPARISON.md#slow-webcam-turns) for results and limitations.
 
 Each estimated turn uses a fixed center color from the scan table below. For example, `L` refers to orange even if you held orange on top. Read clockwise and counterclockwise looking directly at that face. **Check mismatch** means the estimated sequence differs from a quarter turn and its undo. The tracker can misread the face or miss a turn. It does not use the instructions as evidence.
 
-For this slow webcam check, a view with fewer than two fitted faces or ten visible stickers cannot update the move search. If the first fit fails to attach a second face, the probe retries with a longer focal length for the cropped image. Brief uncertain views can keep the last instruction on screen for 250 ms. Amber and the visibility label indicate the current uncertainty.
+The webcam check assumes one outer-layer turn at a time between steady views. It needs two adjacent centers and at least ten visible stickers. Several moves under cover can produce misleading results. If the first fit fails to attach a second face, the probe retries with a longer focal length for the cropped image. Brief uncertain views can keep the last instruction on screen for 250 ms. Amber and the visibility label indicate the current uncertainty.
 
 **Stop camera** releases the device. Escape closes the window. Only decision and visibility counts, grip status, first pause time and turn names go to the terminal. The probe has no video or audio recording, network upload or saved calibration. It tests visibility, turns and recovery. The player-facing 3D coach is still ahead.
 
 ## Reconstruct a solve from a recording
 
-Use the setup above, Python 3.14 and FFmpeg with libx264. Provide a starting scramble or six oriented face grids using the standard sticker color scheme. It estimates the cube's orientation relative to the **camera**. Player-view calibration and automatic starting scans are future work.
+Use the setup above, Python 3.14 and FFmpeg with libx264. Provide a starting scramble or six oriented face grids using the standard sticker color scheme. It estimates the cube's orientation relative to the **camera**. Player-view calibration is future work. The live scan stays in memory for that camera session.
 
 From the repository root, run the following with a fresh output directory. The first step can take several minutes on a CPU. The other steps reuse its measurements.
 
@@ -56,7 +65,7 @@ For an ordinary cube, supply your own constant-rate recording and replace the st
 
 ### Starting from a six-face scan
 
-Use `--scan "$run/scan.json"` in place of `--start-file` for an ordinary cube. This input is for already oriented sticker grids. A guided camera capture UI is still ahead. Keep the layers fixed while rotating the whole cube. Look straight at each face and read its nine stickers left to right, top to bottom. Use the center color to name the face.
+Use `--scan "$run/scan.json"` in place of `--start-file` for an ordinary cube. This input is for already oriented sticker grids. The local webcam check uses the same orientation and validation rules. Keep the layers fixed while rotating the whole cube. Look straight at each face and read its nine stickers left to right, top to bottom. Use the center color to name the face.
 
 | Face | U | R | F | D | L | B |
 | --- | --- | --- | --- | --- | --- | --- |

@@ -58,7 +58,7 @@ class Lighting:
         return self.cool
 
 
-def read_face(image, corners, confidence=1.0, *, cool=False, lighting=None):
+def read_face(image, corners, confidence=1.0, *, cool=False, lighting=None, palette=None):
     """Vote inside the central half of each sticker. Reject split or weak votes."""
     corners = np.ascontiguousarray(corners, np.float32)
     hull = cv2.convexHull(corners)
@@ -66,6 +66,9 @@ def read_face(image, corners, confidence=1.0, *, cool=False, lighting=None):
     if (area < image.shape[0]*image.shape[1]*.006 or len(hull) != 4 or
             area < .18 * np.max(np.sum((corners - np.roll(corners, 1, axis=0))**2, axis=1))):
         return None
+    if palette is not None:
+        stickers = palette.stickers(image, corners)
+        return Face(confidence, corners, stickers) if stickers.count("?") <= 7 else None
     matrix = cv2.getPerspectiveTransform(corners, SQUARE*24)
     patch = cv2.warpPerspective(image, matrix, (72, 72))
     hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
@@ -132,11 +135,12 @@ class Detector:
         return detections
 
 
-def read_grids(image, detections, lighting=None):
+def read_grids(image, detections, lighting=None, *, palette=None):
     faces = []
     for confidence, corners in detections:
         if confidence >= .55:
-            face = read_face(image, np.float32(corners)[:, :2], confidence, lighting=lighting)
+            face = read_face(image, np.float32(corners)[:, :2], confidence,
+                             lighting=lighting, palette=palette)
             if face:
                 faces.append(face)
     return sorted(faces, key=lambda f: f.confidence * cv2.contourArea(f.corners), reverse=True)
@@ -152,7 +156,9 @@ class GridReader:
         self.lighting = Lighting() if self.profile == "auto" else None
         self.cool = self.profile == "cool"
 
-    def __call__(self, image):
+    def __call__(self, image, *, palette=None):
+        if palette is not None:
+            return read_grids(image, self.detect(image), palette=palette)
         faces = read_grids(image, self.detect(image), self.lighting)
         if self.lighting:
             self.cool = self.lighting.finish_frame()

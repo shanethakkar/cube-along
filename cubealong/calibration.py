@@ -1,0 +1,202 @@
+"""Short-lived webcam color calibration from six oriented face readings."""
+
+from collections import deque
+
+import cv2
+import numpy as np
+
+from .faces import CENTERS, SQUARE
+from .scan import TOP, read_scan
+
+NAMES = dict(U="white", R="red", F="green", D="yellow", L="orange", B="blue")
+ORDER = "FRBLUD"
+# The portrait preview is 432 x 768. Guide corners go clockwise from top left.
+GUIDE = SQUARE * 80 + np.float32([96, 264])
+
+
+def patches(image, corners):
+    """Measure the central half of every sticker in a rectified grid."""
+    matrix = cv2.getPerspectiveTransform(np.float32(corners), SQUARE*24)
+    crop = cv2.warpPerspective(image, matrix, (72, 72))
+    cells = crop.reshape(3, 24, 3, 24, 3).transpose(0, 2, 1, 3, 4)
+    return cells[:, :, 6:18, 6:18].reshape(9, 144, 3)
+
+
+def features(bgr):
+    values = np.float32(bgr).reshape(1, -1, 3) / 255
+    # Compare hue on a circle, weighted by saturation so neutral stickers
+    # do not acquire an arbitrary hue. Normalize brightness across faces.
+    hue, sat, value = cv2.split(cv2.cvtColor(values, cv2.COLOR_BGR2HSV))
+    angle = np.deg2rad(hue)
+    balanced = values * (.8 / np.maximum(.3, value))[..., None]
+    lab = cv2.cvtColor(balanced, cv2.COLOR_BGR2Lab)
+    chroma = np.stack([np.cos(angle), np.sin(angle)], axis=-1) * (sat*55)[..., None]
+    return np.concatenate([lab*.7, chroma], axis=-1).reshape(*bgr.shape[:-1], 5)
+
+
+class Palette:
+    def __init__(self, readings):
+        self.centers = features(np.array([readings[f][4] for f in ORDER]))
+        for i, a in enumerate(self.centers):
+            for j, b in enumerate(self.centers[:i]):
+                if np.linalg.norm(a-b) < 12:
+                    one, two = NAMES[ORDER[j]], NAMES[ORDER[i]]
+                    raise ValueError(f"Centers too similar. Recheck {one} and {two}.")
+
+    def classify(self, bgr):
+        distances = np.linalg.norm(features(bgr)[..., None, :] - self.centers, axis=-1)
+        labels = distances.argmin(axis=-1)
+        first, second = np.moveaxis(np.partition(distances, 1, axis=-1)[..., :2], -1, 0)
+        uncertain = (bgr.max(axis=-1) < 60) | (first > 30) | (second-first < 5) | (first > .8*second)
+        return np.where(uncertain, len(ORDER), labels)
+
+    def stickers(self, image, corners):
+        labels = self.classify(patches(image, corners))
+        counts = np.bincount((labels + 7*np.arange(9)[:, None]).ravel(), minlength=63)
+        return "".join(ORDER[row.argmax()] if row.max() >= 87 else "?"
+                       for row in counts.reshape(9, 7)[:, :6])
+
+
+def check_center(face, bgr):
+    # Broad guards against presenting the wrong side. Actual sticker
+    # classification uses the measured palette, including red vs orange.
+    h, s, v = map(int, cv2.cvtColor(np.uint8([[bgr]]), cv2.COLOR_BGR2HSV)[0, 0])
+    if face == "U":
+        return s < 85 and v > 100
+    lo, hi = dict(R=(-18, 9), L=(1, 24), D=(16, 49), F=(34, 94), B=(85, 142))[face]
+    return s > 65 and v > 55 and lo <= (h-180 if h > 155 else h) <= hi
+
+
+def frontal_grid(image, detections):
+    """Orient a detector quadrilateral by the top edge in the camera preview."""
+    choices = []
+    h, w = image.shape[:2]
+    for confidence, points in detections:
+        corners = np.float32(points)[:, :2].copy()
+        if not cv2.isContourConvex(corners) or np.any(corners < 0) or np.any(corners >= [w, h]):
+            continue
+        area = cv2.contourArea(corners, oriented=True)
+        if area < 90**2:
+            continue
+        corners = np.roll(corners, -int(corners.sum(axis=1).argmin()), axis=0)
+        edges = np.roll(corners, -1, axis=0) - corners
+        lengths = np.linalg.norm(edges, axis=1)
+        # Avoid accidentally assigning a side face or a diamond-shaped view
+        # to the requested upright face.
+        aligned = np.array([edges[0, 0], edges[1, 1], -edges[2, 0], -edges[3, 1]])
+        if lengths.min() >= .57*lengths.max() and np.all(aligned >= .83*lengths):
+            choices.append((area * confidence, corners))
+    return max(choices, key=lambda item: item[0])[1] if choices else None
+
+
+def sticker_grid(image):
+    """Find a nearly front-facing 3x3 lattice when the pose model misses it."""
+    edges = cv2.Canny(cv2.GaussianBlur(image, (5, 5), 0), 28, 84)
+    edges = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    contours, _ = cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+    squares = []
+    for contour in contours:
+        # Holes inside the edge map avoid double counting both sticker edges.
+        area = cv2.contourArea(contour, oriented=True)
+        if not 18**2 < area < 140**2:
+            continue
+        (x, y), (a, b), _ = cv2.minAreaRect(contour)
+        if min(a, b) > .65*max(a, b) and area > .7*a*b:
+            squares.append((x, y, np.sqrt(area)))
+    if not 7 <= len(squares) <= 60:
+        return None
+    points = np.array(squares)
+    for x, y, side in squares:
+        offsets = points[:, :2] - [x, y]
+        pitch = np.linalg.norm(offsets, axis=1)
+        near = (pitch > .9*side) & (pitch < 1.65*side) & (abs(points[:, 2]-side) < .4*side)
+        for right in offsets[near & (offsets[:, 0] > .85*pitch)]:
+            for down in offsets[near & (offsets[:, 1] > .85*pitch)]:
+                basis = np.array([right, down])
+                if np.linalg.det(basis) < .8*side**2:
+                    continue
+                expected = (CENTERS-1.5) @ basis
+                distances = np.linalg.norm(expected[:, None] - offsets, axis=2)
+                matched = distances.min(axis=1) < .3*side
+                if matched.sum() < 7:
+                    continue
+                observed = points[distances.argmin(axis=1)[matched], :2]
+                transform, _ = cv2.findHomography(CENTERS[matched], observed)
+                if transform is not None:
+                    corners = cv2.perspectiveTransform(SQUARE[None], transform)[0]
+                    return frontal_grid(image, [(1., corners)])
+    return None
+
+
+class GuidedScan:
+    """Collect colors at steady positions even as the face moves in the image."""
+
+    def __init__(self):
+        self.readings = {}
+        self.recent = deque(maxlen=20)
+        self.face = ORDER[0]
+        self.error = ""
+        self.palette = self.scan = None
+        self.blocked = []
+
+    def observe(self, ms, image, corners=GUIDE):
+        cells = patches(image, corners).reshape(9, 12, 12, 3)
+        # Small central patches leave room for imperfect outlines and gaps.
+        cells = cells[:, 2:10, 2:10].reshape(9, -1, 3)
+        colors = np.median(cells, axis=1)
+        spread = np.max(np.abs(cells-colors[:, None, :]), axis=-1)
+        clean = (spread < 32).mean(axis=1) >= .65
+        self.recent.append((ms, colors, clean))
+
+    def select(self, face):
+        self.face = face
+        self.recent.clear()
+        self.blocked = []
+        self.error = ""
+        self.palette = self.scan = None
+
+    def capture(self, now):
+        frames = [r for r in self.recent if 0 <= now-r[0] <= 600]
+        if len(frames) < 5 or frames[-1][0]-frames[0][0] < 220 or now-frames[-1][0] > 150:
+            raise ValueError("Hold still for half a second before capturing.")
+        values = np.array([row[1] for row in frames])
+        colors = np.median(values, axis=0)
+        stable = np.max(np.abs(values-colors), axis=2) < 24
+        stable &= np.array([row[2] for row in frames])
+        if not check_center(self.face, colors[4]):
+            self.blocked = [4]
+            raise ValueError(f"Check the {NAMES[self.face]} center and reduce glare.")
+        self.blocked = np.flatnonzero(stable.mean(axis=0) < .65).tolist()
+        if self.blocked:
+            raise ValueError("Clear the amber dots. Try a slight tilt to avoid reflections.")
+        self.readings[self.face] = colors
+        self.select(next((f for f in ORDER if f not in self.readings), None))
+        if self.face is None:
+            try:
+                palette = Palette(self.readings)
+                self.scan = {f: "".join((ORDER+"?")[i] for i in palette.classify(self.readings[f]))
+                             for f in TOP}
+                uncertain = [NAMES[f] for f in TOP if "?" in self.scan[f]]
+                if uncertain:
+                    raise ValueError("Unclear stickers on " + ", ".join(uncertain))
+                read_scan(self.scan)
+                self.palette = palette
+            except ValueError as exc:
+                self.error = str(exc)
+
+    def auto(self, ms, image, detections):
+        corners = frontal_grid(image, detections)
+        if corners is None:
+            corners = sticker_grid(image)
+        if self.recent and ms-self.recent[-1][0] > 150:
+            self.recent.clear()
+        if corners is None:
+            return None, "Show one face straight on, with all four corners visible."
+        self.observe(ms, image, corners)
+        if len(self.recent) < 5 or ms-self.recent[0][0] < 350:
+            return corners, "Hold still for automatic capture."
+        try:
+            self.capture(ms)
+        except ValueError as error:
+            return corners, str(error)
+        return None, ""

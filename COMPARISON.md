@@ -79,3 +79,34 @@ We compared [Qbr](https://github.com/kkoomen/qbr)'s color reader on the same per
 | Qbr calibrated | 24 | 2 | 4 | 1 |
 
 [Cube-Solver](https://github.com/amlelephant/Cube-Solver) was a reference only. Its [license](https://github.com/amlelephant/Cube-Solver/blob/main/LICENSE) requires written permission to use the move detector. We found no trained move checkpoint in checkout `c2f5920`. We did not run or integrate that detector.
+
+## Slow webcam turns
+
+A guided learner can pause between turns. That gives us time to check a held view against a known starting state. The webcam check uses a separate tracker from the recording pipeline.
+
+### Prior work and choices
+
+- [Herbert Kociemba's webcam work](https://kociemba.org/computervision.html) looks for locally uniform sticker colors. [Cerberus Cube Pro](https://github.com/CerberusMrXi/Cerberus-Cube-Pro) uses multiple observations and measured centers with a focused review step. Our scan follows a nearly front-facing grid, checks color consistency over time and across each sticker patch, and allows a single retake. When the pose model misses a face, we look for a regular 3×3 pattern of sticker edges. A fixed guide is also available.
+- [Rubik's Cube Vision](https://github.com/E-rain159/rubiks-cube-vision) describes combining Lab and HSV and checking piece legality during a static scan. [Cube Solver Lab](https://github.com/neichen/cube-solver/blob/main/docs/DEVELOPMENT.md) describes measuring cell medians, calibrating from centers and checking legal pieces. We compare brightness-normalized Lab colors and saturation-weighted hue against six measured centers. Ambiguous stickers stay unknown. We require a legal scan and ask the user to review it.
+- [ETH Zürich's cube robot](https://leggedrobotics.github.io/rubik-skills/) uses center colors to resolve the cube's orientation after geometric pose estimation. Their setup uses depth sensing and a large cube. Our webcam check fits perspective grids and requires a unique registration from the visible centers among 24 rotations. A whole-cube rotation can change this registration while preserving the sticker state.
+- [Rubik's Cube Move Recognition](https://github.com/SohamJ2005/rubiks-cube-move-recognition) separates whole-cube rotations, quarter turns and inactivity in labeled clips. We have no tap marking the end of a live turn. We instead compare the last confirmed state and all 18 outer turns with the visible stickers. The requested action never enters that comparison.
+
+These references informed the design. We did not run their pipelines or use their reported accuracy as a webcam benchmark.
+
+### What counts as a turn
+
+Use a verified start. At least two fitted faces, two identifiable adjacent centers and ten visible stickers must agree with the starting state. A new turn requires an exact visible match, at least three differences from standing still, and at least two differences from the next closest alternative. The same result must recur in at least three observations over at least 100 ms. Gaps over 250 ms discard pending evidence. An incompatible view for 1.5 seconds prompts the player to show another angle. Ambiguity leaves the last accepted state intact. A consistent misreading or multiple moves between observations can still fool this check.
+
+### Reproduce the checks
+
+Run the [recording example](README.md#reconstruct-a-solve-from-a-recording) first to get the frame-indexed sample's grids. The color check also uses the fast clip from the default sample download.
+
+```bash
+.venv/bin/python -m unittest discover -s tests
+PYTHONPATH=. .venv/bin/python tests/check_palette.py
+PYTHONPATH=. .venv/bin/python tests/check_settled.py "$run/faces.jsonl"
+```
+
+- **Controlled views.** The tests exercise 18 moves and their inverses in 24 grips, with whole-cube rotations between actions. They also test a wrong turn, missing centers, a single visible face, a transient glimpse, conflicting readings and recovery. These use projected grids with known geometry. Separate synthetic images test six-face calibration, dimming, glare and retaking a misoriented face.
+- **Annotated colors.** On the same 30 points as the Qbr check, both the default and calibrated readers got 26 right, left four unknown and rejected five of six hand points. The calibration proxy uses annotated colors from the other five frames. During development, Lab alone got 24 right. These frames informed the change and cannot establish an improvement on a new device.
+- **Individual turns in recorded footage.** Of 91 turns in `bef12b32`, 26 had enough time for the check. We require 20 frames before onset after allowing 18 frames for the previous move to finish, and 38 frames after onset before an eight-frame buffer for the next move. The other 65 were excluded. On the development GPU grids, **13 were correct, five were missed and eight lacked an initial grip**. No wrong or extra moves were reported in those 26 trials. Each trial starts independently from the true pre-turn state derived from the log. The tracker sees only that starting scan and the sampled camera grids. This tests single turns with known boundaries and the original color reader. It does not measure continuous solve accuracy or the new scan's accuracy.

@@ -1,0 +1,245 @@
+"""Camera-free tests of six-face capture and slow turns under changing grips."""
+
+import importlib.util
+import os
+import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+if not all(importlib.util.find_spec(m) for m in ("numpy", "cv2", "PIL")):
+    raise unittest.SkipTest("Install the vision dependencies first")
+
+import cv2
+import numpy as np
+
+from cubealong.calibration import GUIDE, ORDER, GuidedScan, Palette
+from cubealong.faces import read_face
+from cubealong.geometry import COLORS, SOLVED, TURNS, moved
+from cubealong.pose import ROTATIONS
+from cubealong.probe import Probe, Window
+from cubealong.settled import SettledTracker
+from cubealong.tracking import measured_faces
+from test_tracking import sample
+from test_scan import grids
+
+START = moved(moved(moved(SOLVED, "U"), "R"), "F'")
+
+
+def image(stickers, gain=1.):
+    frame = np.zeros((768, 432, 3), np.uint8)
+    for i, name in enumerate(stickers):
+        x, y = 96 + i%3*80, 264 + i//3*80
+        frame[y+2:y+78, x+2:x+78] = np.clip(np.array(COLORS[name][::-1])*gain, 0, 255)
+    return frame
+
+
+def capture(scan, stickers):
+    for i in range(9):
+        scan.observe(i*50, image(stickers, .98 + .005*i))
+    scan.capture(425)
+
+
+def view(state, rotation):
+    rotated = {tuple(rotation @ p): color for p, color in state.items()}
+    return measured_faces(sample(0, rotated))
+
+
+class CalibrationTests(unittest.TestCase):
+    def test_auto_scan_uses_sticker_edges_without_pose_model(self):
+        scan = GuidedScan()
+        start = grids(START)
+        for k, face in enumerate(ORDER):
+            for i in range(9):
+                frame = image(start[face])
+                scan.auto(k*1000+i*45, frame, [])
+            self.assertIn(face, scan.readings)
+        self.assertEqual(scan.scan, start)
+        self.assertIsNotNone(scan.palette, scan.error)
+
+    def test_auto_capture_follows_a_moving_face_in_any_corner_order(self):
+        scan = GuidedScan()
+        start = grids(START)
+        for k, face in enumerate(ORDER):
+            for i in range(9):
+                corners = np.float32([[41, 128], [189, 122], [202, 254], [56, 267]]) + [i*6., i*4.]
+                corners = np.float32(corners)
+                matrix = cv2.getPerspectiveTransform(GUIDE, corners)
+                frame = cv2.warpPerspective(image(start[face]), matrix, (432, 768))
+                detected = [(0.9, np.roll(corners, (k+i)%4, axis=0))]
+                scan.auto(k*1000+i*45, frame, detected)
+            self.assertIn(face, scan.readings)
+        self.assertEqual(scan.scan, start)
+        self.assertIsNotNone(scan.palette, scan.error)
+
+    def test_auto_capture_waits_through_wrong_center_and_missing_face(self):
+        scan = GuidedScan()
+        for i in range(12):
+            scan.auto(i*45, image("B"*9), [(.9, GUIDE)])
+        self.assertEqual(scan.blocked, [4])
+        scan.auto(800, np.zeros_like(image("F"*9)), [])
+        self.assertFalse(scan.recent)
+        self.assertFalse(scan.readings)
+
+    def test_scan_scramble_and_track_under_shadow(self):
+        scan = GuidedScan()
+        start = grids(START)
+        for f in ORDER:
+            self.assertEqual(scan.face, f)
+            capture(scan, start[f])
+        self.assertIsNotNone(scan.palette, scan.error)
+        self.assertEqual(scan.scan, start)
+        for face in start.values():
+            grid = read_face(image(face, .72), GUIDE, palette=scan.palette)
+            self.assertEqual(grid.stickers, face)
+        probe = Probe(scan.scan)
+        for i, state in enumerate([START, moved(START, "B'"), START]):
+            faces = measured_faces(sample(0, state))
+            for j in range(7):
+                _, title, _ = probe.step((i*7+j)*40, faces)
+        self.assertEqual(probe.moves, ["B'", "B"])
+        self.assertEqual(title, "Back to start")
+
+    def test_unsteady_stale_glare_and_wrong_center(self):
+        scan = GuidedScan()
+        with self.assertRaisesRegex(ValueError, "Hold still"):
+            scan.capture(100)
+        with self.assertRaisesRegex(ValueError, "green"):
+            capture(scan, "R"*9)
+        with self.assertRaisesRegex(ValueError, "Hold still"):
+            scan.capture(1000)
+        scan.select("F")
+        for i in range(10):
+            frame = image("F"*9)
+            frame[290:320, 120:136] = 255
+            scan.observe(i*45, frame)
+        with self.assertRaisesRegex(ValueError, "amber dots"):
+            scan.capture(410)
+        self.assertFalse(scan.readings)
+
+    def test_wrong_orientation_can_be_repaired_one_face_at_a_time(self):
+        start = grids(START)
+        scan = GuidedScan()
+        for f in ORDER:
+            capture(scan, start[f][::-1] if f == "R" else start[f])
+        self.assertTrue(scan.error)
+        self.assertIsNone(scan.palette)
+        scan.select("R")
+        capture(scan, start["R"])
+        self.assertFalse(scan.error)
+        self.assertEqual(scan.scan, start)
+
+    def test_duplicate_center_rejected(self):
+        samples = {f: [COLORS[f][::-1]]*9 for f in ORDER}
+        samples["L"] = samples["R"]
+        with self.assertRaisesRegex(ValueError, "red and orange"):
+            Palette(samples)
+
+    @unittest.skipUnless(os.environ.get("DISPLAY") and importlib.util.find_spec("tkinter"),
+                         "Tk display unavailable")
+    @patch("cubealong.probe.cv2.VideoCapture")
+    def test_guided_window(self, camera):
+        import tkinter as tk
+        root = tk.Tk()
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        camera.return_value.read.return_value = (True, image("F"*9))
+        reader = Mock(return_value=[])
+        reader.detect.return_value = []
+        window = Window(root, reader, 0, guided=True)
+        camera.assert_not_called()
+        window.toggle()
+        reader.assert_not_called()
+        window.accept()
+        self.assertFalse(window.automatic)
+        window.elapsed = lambda: 425
+        for f in ORDER:
+            window.scan.recent.clear()
+            for i in range(9):
+                window.scan.observe(i*50, image(f*9))
+            window.accept()
+        self.assertEqual(window.status["text"], "Review colors")
+        window.retake(SimpleNamespace(x=24, y=548))
+        self.assertEqual(window.scan.face, "F")
+        for i in range(9):
+            window.scan.observe(i*50, image("F"*9))
+        window.accept()
+        window.accept()
+        self.assertIsNone(window.scan)
+        self.assertIsNotNone(window.palette)
+        window.stop()
+        self.assertIsNone(window.palette)
+        self.assertIsNone(window.probe)
+        camera.return_value.release.assert_called_once()
+
+
+class GripTests(unittest.TestCase):
+    def test_hidden_layer_with_two_centers_still_needs_clarification(self):
+        tracker = SettledTracker()
+        solved = measured_faces(sample(0, SOLVED))
+        for i in range(6):
+            tracker.step(i*45, solved)
+        # A top-layer turn changes only the hidden top row on each visible
+        # side. Twelve stickers and two good centers cannot resolve it.
+        partial = measured_faces(sample(0, moved(SOLVED, "U")))[:2]
+        for face in partial:
+            face.stickers = "???" + face.stickers[3:]
+        for i in range(6, 20):
+            row = tracker.step(i*45, partial)
+            self.assertTrue(row["ambiguous"])
+            self.assertEqual(row["decision"], "uncertain")
+        self.assertFalse(tracker.moves)
+        reveal = measured_faces(sample(0, moved(SOLVED, "U")))
+        for i in range(20, 30):
+            tracker.step(i*45, reveal)
+        self.assertEqual(tracker.moves, ["U"])
+
+    def test_all_grips_and_outer_turns(self):
+        for k, rot in enumerate(ROTATIONS):
+            tracker = SettledTracker(grids(START))
+            ms = 0
+            for i, move in enumerate(TURNS):
+                for state, grip in ((START, rot), (START, ROTATIONS[(k+i+3)%24]),
+                                    (moved(START, move), rot), (START, rot)):
+                    faces = view(state, grip)
+                    for _ in range(4):
+                        tracker.step(ms, faces)
+                        ms += 45
+                inverse = move if move.endswith("2") else move[0] if move.endswith("'") else move+"'"
+                self.assertEqual(tracker.moves[2*i:], [move, inverse], (k, move))
+
+    def test_missing_or_contradictory_centers_and_short_glimpse(self):
+        tracker = SettledTracker()
+        solved = measured_faces(sample(0, SOLVED))
+        turn = measured_faces(sample(0, moved(SOLVED, "L")))
+        for i in range(6):
+            tracker.step(i*40, solved)
+        self.assertTrue(tracker.locked)
+        tracker.step(240, turn)
+        tracker.step(280, turn)
+        hidden = measured_faces(sample(0, moved(SOLVED, "L")))
+        for face in hidden[1:]:
+            face.stickers = face.stickers[:4]+"?"+face.stickers[5:]
+        for i in range(8, 30):
+            self.assertEqual(tracker.step(i*40, hidden)["decision"], "uncertain")
+        self.assertEqual(tracker.step(1200, turn)["decision"], "provisional")
+        for i in range(31, 45):
+            tracker.step(i*40, solved)
+        mixed = measured_faces(sample(0, SOLVED))
+        mixed[1].stickers = "RRRRLRRRR"
+        for i in range(45, 65):
+            tracker.step(i*40, mixed)
+        self.assertEqual(tracker.moves, [])
+
+    def test_no_guess_after_two_changes_and_recover(self):
+        tracker = SettledTracker()
+        for i in range(6):
+            tracker.step(i*40, measured_faces(sample(0, SOLVED)))
+        wrong = measured_faces(sample(0, moved(moved(SOLVED, "R"), "U")))
+        for i in range(6, 50):
+            sample_row = tracker.step(i*40, wrong)
+        self.assertEqual(sample_row["decision"], "rescan")
+        self.assertFalse(tracker.moves)
+        for i in range(50, 58):
+            sample_row = tracker.step(i*40, measured_faces(sample(0, SOLVED)))
+        self.assertEqual(sample_row["decision"], "ready")
+        self.assertFalse(tracker.moves)
