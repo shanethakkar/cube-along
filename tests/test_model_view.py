@@ -158,6 +158,16 @@ class ModelTests(unittest.TestCase):
             self.assertEqual(model.seen, 0 if ms == 40 else ms)
             self.assertEqual(model.centers()["U"], "U")
 
+    def test_late_sequence_keeps_full_history_without_a_long_animation_queue(self):
+        model = CubeView()
+        model.update(0, PLAYER, ["R", "U", "F", "L'"])
+        self.assertEqual([token for token, _ in model.history], ["R", "U", "F", "L'"])
+        self.assertEqual([move for _, _, move in model.animation], ["F", "L'"])
+        self.assertEqual(model.animation[0][1], moved(moved(SOLVED, "R"), "U"))
+        target = moved(moved(model.animation[0][1], "F"), "L'")
+        self.assertEqual(model.state, target)
+        np.testing.assert_array_equal(np.array(model.picture(330)), np.array(render(target, PRESENTATION)))
+
     def test_pair_animation_and_all_endpoints(self):
         model = CubeView()
         model.update(0, PLAYER, ["R", "U"])

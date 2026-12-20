@@ -221,9 +221,12 @@ class CubeView:
         if added:
             self.animation.clear()
             grip = self.grip if self.seen is not None and ms-self.seen <= 350 else None
+            # A burst of late confirmations should not leave the display
+            # a second behind the hands. Catch up to the last two turns.
             for i, move in enumerate(added):
                 self.history.append(describe(move, grip))
-                self.animation.append((ms+165*i, self.state, move))
+                if i >= len(added)-2:
+                    self.animation.append((ms+165*len(self.animation), self.state, move))
                 self.state = moved(self.state, move)
 
     def picture(self, ms, camera=False):

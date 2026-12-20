@@ -341,7 +341,7 @@ There are 262 distinct sticker permutations within two outer turns, counting the
 
 A lone center can carry orientation through successive compatible grid outlines. After a gap longer than 250 ms without a usable orientation, another center is needed. A likely preview never votes on turns. To replace the stored layout, the search requires repeated direct readings of at least ten stickers including three changes, and a margin of two stickers over competing layouts of equal or shorter length. A known hidden alternative blocks this update. Longer paths and persistent color errors can still fool the search.
 
-### Endpoint checks
+### Endpoint checks before continuous sequence tracking
 
 These are overlapping windows from the same frame-indexed recording and proxy measurements used in [tracking across frames](#tracking-across-frames). Each starts with a known layout. The tracker must acquire the grip before the first labeled onset. Windows without a starting grip or ending in a rescan count against the totals. Ground truth comes from applying the recorded turns to the known start. A match requires all 54 stored stickers to agree. Preview-only matches are additional windows where only the tentative layout matched at the end.
 
@@ -363,4 +363,46 @@ export PYTHONPATH=.
 .venv/bin/python tests/check_interrupted.py --estimate
 .venv/bin/python tests/check_angles.py --estimate --seed 71
 .venv/bin/python tests/check_angles.py --estimate --seed 2026
+```
+
+## Continuous sequence checks
+
+The webcam estimator now runs a smaller version of the recording decoder alongside the existing turn and layout searches. It uses only frames already received. It keeps up to 80 competing paths and checks a suffix of up to six steps in the last three seconds against the currently stored cube. It excludes projected grids and checks the endpoint against two or more directly registered views. If the visible intermediate changes cannot establish the order, a sufficiently clear endpoint can still update the stickers with a history gap. The second search can also flag a single turn that appears to be the last step of a longer sequence. After it loses tracking, a sustained direct view matching the primary tracker's state can restart it.
+
+### Nine public solves
+
+We compared the estimator at `60b90c9` with the new search on identical camera measurements. Each run starts with the recording's known layout and stops at the first rescan request or the end. The tracker never gets the sensor moves, solve duration or target layout. We read every fourth frame at about 30 samples per second with the estimator's grid refinement, visibility checks and motion measurements. The videos lack webcam scans, so all use proxy calibration from a separate clip, `079b18ce`. The four new recordings were set aside during initial development. All nine come from one camera setup family and solver in [Cubed Data V1](https://huggingface.co/datasets/cubed-core/cubed-data-v1).
+
+**Through turn** is the sensor move number reached by successive matching layout updates. The scorer applies the reference moves to the start, then matches each changed layout to its earliest later occurrence, comparing all 54 stickers. When the tracker names moves, the intervening reference must also agree after combining consecutive same-face turns. A recovery with a history gap earns credit for the layout alone. The scorer stops credit at the first mismatch. **Exact prefix** counts only identical move tokens from the start up to the first disagreement or gap. Session clocks have different origins. The comparison checks order and cannot establish frame timing or whether every intermediate turn was seen.
+
+| Video | Set | Logged turns | Through turn before → after | Exact prefix before → after | New layout updates | Gaps |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `4e8d1cc5` | New | 84 | 7 → 7 | 2 → 2 | 5 | 1 |
+| `513b4b31` | New | 66 | 0 → 10 | 0 → 2 | 4 | 0 |
+| `581da271` | New | 69 | 1 → 4 | 1 → 1 | 2 | 1 |
+| `5dcaf051` | New | 75 | 1 → 1 | 1 → 1 | 1 | 0 |
+| `0565964f` | Development | 85 | 1 → 1 | 1 → 1 | 1 | 0 |
+| `4a465bd7` | Development | 114 | 0 → 7 | 0 → 4 | 2 | 1 |
+| `4c1330a4` | Development | 83 | 0 → 0 | 0 → 0 | 0 | 0 |
+| `4477f867` | Development | 142 | 0 → 25 | 0 → 3 | 17 | 3 |
+| `49904e38` | Development | 86 | 1 → 12 | 1 → 1 | 9 | 1 |
+
+All 41 new layout updates matched in order under this scoring rule. None of the nine solves was tracked to completion. One had no updates at all. Grouping makes a large difference on `513b4b31`, where seven reported moves matched the effect of ten sensor turns. A tracker can also remain on a stale layout without making a wrong update. The shared setup, small sample and lack of time alignment limit these results.
+
+On the earlier frame-indexed windows with `bridge.jsonl`, exact one- and two-turn endpoints stayed at 21/26 and 14/22. Three-turn endpoints rose from 11/24 to 12/24 and exact three-move histories from 8/24 to 9/24. In the synthetic pair test, the new estimator recovered 504/540 exact pairs with missing intermediate centers and 36 additional layouts. When the intermediate grids were wholly hidden it recovered 540 layouts and reported no moves.
+
+### Reproduce continuous sequence checks
+
+Use the [tracking setup](README.md#perspective-grids-and-pose). We used the GPU environment with `--cuda` for corner extraction. The CPU command below uses the same model. Each cache and measurement file is created once. To compare versions, run the same scoring script with the same measured grids and a different version of the tracking package on `PYTHONPATH`.
+
+```bash
+bash scripts/fetch-samples.sh
+for set in --stream --motion --comparison; do bash scripts/fetch-samples.sh "$set"; done
+export PYTHONPATH=.
+run=$(mktemp -d local-data/stream.XXXXXXXX)
+for id in 4e8d 513b 581d 5dca 0565 4a46 4c13 4477 4990; do
+  clip=$(echo local-data/cubed-v1/captures/"$id"*)
+  .venv/bin/python tests/check_camera_replay.py "$run/$id.corners" "$run/$id.jsonl" --clip "$clip" --estimate
+  .venv/bin/python tests/check_stream.py "$clip" "$run/$id.jsonl" --estimate
+done
 ```

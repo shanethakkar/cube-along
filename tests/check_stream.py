@@ -5,14 +5,37 @@ import hashlib
 import json
 from pathlib import Path
 
-from cubealong.batch import recording_start, reference_moves
-from cubealong.estimation import StateTracker
+from cubealong.batch import normalized, recording_start, reference_moves
+from cubealong.estimation import StateTracker, sticker_map
+from cubealong.geometry import moved
 from cubealong.motion import Flow
 from cubealong.occlusion import mask_whites
 from cubealong.scan import TOP, face_points
 from cubealong.settled import SettledTracker
 from cubealong.temporal import TemporalTracker
 from cubealong.tracking import common_length, load_grids, measured_faces, starting_cube
+
+
+def score_updates(start, expected, updates):
+    """Check changed layouts in order. Session timestamps lack a shared video origin."""
+    reference = []
+    state = start
+    for move in expected:
+        state = moved(state, move)
+        reference.append(state)
+    through = exact = 0
+    first_error = None
+    for frame, layout, issued in updates:
+        # Match the earliest later instance of this entire cube. A history
+        # gap makes no move claim. Otherwise only combine same-face turns.
+        stop = next((k+1 for k in range(through, len(reference)) if reference[k] == layout), None)
+        if stop is None or (issued and normalized(issued) != normalized(expected[through:stop])):
+            first_error = frame
+            break
+        through = stop
+        exact += 1
+    return dict(updates=len(updates), matched_updates=exact, through_turn=through,
+                first_unmatched_frame=first_error)
 
 
 def check(clip, path, *, temporal=False, estimate=False):
@@ -26,6 +49,9 @@ def check(clip, path, *, temporal=False, estimate=False):
     tracker = tracker_type({f: "".join(state[p] for p in face_points(f)) for f in TOP})
     locked = stop = None
     recoveries = []
+    updates = []
+    prefix = []
+    reported = 0
     for row in rows:
         flow = Flow(**row["flow"]) if row.get("flow") else None
         faces = measured_faces(row)
@@ -36,6 +62,12 @@ def check(clip, path, *, temporal=False, estimate=False):
             locked = row["frame"]
         if sample.get("recovered_layout"):
             recoveries.append(row["frame"])
+        if len(tracker.moves) > reported or sample.get("recovered_layout"):
+            issued = tracker.moves[reported:]
+            updates.append((row["frame"], sticker_map(tracker.state), issued))
+            if not recoveries:
+                prefix.extend(issued)
+            reported = len(tracker.moves)
         if sample["decision"] == "rescan":
             stop = row["frame"]
             break
@@ -46,9 +78,12 @@ def check(clip, path, *, temporal=False, estimate=False):
     result = dict(source=header, scramble=scramble, scan=scan)
     logged = reference_moves(result, json.loads(reference.read_text()))
     expected = [move["move"] for move in logged]
-    print(clip.name[:8], dict(grip_frame=locked, rescan_frame=stop, logged=len(expected),
-                               exact_prefix=common_length(tracker.moves, expected),
-                               estimated=tracker.moves, layout_recoveries=recoveries))
+    report = dict(grip_frame=locked, rescan_frame=stop, logged=len(expected),
+                  exact_prefix=common_length(prefix, expected),
+                  estimated=tracker.moves, layout_recoveries=recoveries)
+    report.update(score_updates(state, expected, updates))
+    print(clip.name[:8], json.dumps(report))
+    return report
 
 
 if __name__ == "__main__":

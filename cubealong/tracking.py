@@ -249,11 +249,12 @@ class Confirmations:
 class Tracker:
     """One forward step per sample, with no future observations or lesson input."""
 
-    def __init__(self, fps, scramble, scan=None):
+    def __init__(self, fps, scramble, scan=None, *, width=500):
         self.fps = fps
-        self.beam = MoveBeam(initial_state(scramble, scan))
+        self.beam = MoveBeam(initial_state(scramble, scan), width)
         self.grip = Grip()
         self.confirmations = Confirmations(fps)
+        self.reading = None
         self.revisions = 0
 
     def step(self, index, faces):
@@ -261,6 +262,7 @@ class Tracker:
         beam = self.beam
         pose = fit_pose(faces, (768, 432))
         reading = self.grip.follow(pose, ms, beam.states[0])
+        self.reading = reading
         sample = {"frame": index, "faces": len(pose.faces) if pose else 0, "status": "lost"}
         if reading is not None:
             before = beam.paths[0]

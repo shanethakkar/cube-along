@@ -103,7 +103,20 @@ An amber cross means the reader has no usable color in a poorly visible patch. A
 - **Layout recovered** updates the stored stickers from repeated views with two or more centers. The history starts with **…** when turn details are missing. Subsequent turns apply to the recovered cube.
 - **Holding last grip** means the model's angle may be stale. Show two centers to recover. If colors continue to disagree, restart and scan again.
 
-The search considers up to three recent turns. A short explanation can be wrong when more happened out of sight. A single visible side can suggest a layout while the camera follows its corners, but cannot independently establish a new grip. See the [state estimation checks](COMPARISON.md#state-estimation).
+The layout search considers up to three recent turns. A second search follows up to 80 possible histories as frames arrive. It can catch up by as many as six steps from the last three seconds when the endpoint has repeated direct support. It only names the sequence when intermediate changes are visible. When several turns arrive together, the 3D view animates the last two and the history keeps the full reported sequence. A short explanation can be wrong when more happened out of sight. A single visible side can suggest a layout while the camera follows its corners, but cannot independently establish a new grip. See the [state estimation checks](COMPARISON.md#state-estimation) and [nine continuous video tests](COMPARISON.md#continuous-sequence-checks). The experimental tracker still loses fast solves.
+
+Run a continuous solve without a webcam after installing tracking dependencies and fetching the face model. The default sample supplies calibration colors. The second download adds four solves with independent move logs. All video, detector measurements and reports stay local.
+
+```bash
+bash scripts/fetch-samples.sh
+bash scripts/fetch-samples.sh --stream
+export PYTHONPATH=.
+run=$(mktemp -d local-data/stream.XXXXXXXX)
+clip=$(echo local-data/cubed-v1/captures/513b4b31*)
+.venv/bin/python tests/check_camera_replay.py "$run/corners" "$run/grids.jsonl" --clip "$clip" --estimate
+.venv/bin/python tests/check_stream.py "$clip" "$run/grids.jsonl" --estimate
+.venv/bin/python -m unittest discover -s tests -p 'test_stream.py'
+```
 
 ### Optional local recording
 

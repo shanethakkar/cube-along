@@ -8,6 +8,7 @@ import numpy as np
 from .grips import GripCandidates
 from .pose import CENTER, POINTS, ROTATIONS, SLOTS
 from .settled import center_fits, reveal_pair
+from .stream import SequenceEvidence
 from .temporal import TemporalTracker, color_scores
 from .tracking import CANONICAL, PERMUTATIONS
 from .vision import FACES
@@ -191,6 +192,7 @@ class StateTracker(TemporalTracker):
         super().__init__(scan)
         self.orientation = GripMemory()
         self.grips = GripCandidates()
+        self.stream = SequenceEvidence(scan)
         self.search = LayoutSearch()
         self.estimate = self.state
         self.gap_index = None
@@ -205,7 +207,16 @@ class StateTracker(TemporalTracker):
             pose.colors[warm] = 0
             fits = center_fits(pose)
             sample.update(visible=int(np.count_nonzero(pose.colors)), ambiguous_grip=True)
+        anchor = self.state if self.locked and not self.hidden.possible.any() else None
+        self.stream.follow(ms, faces, pose, fits, anchor)
         return sample, pose, fits
+
+    def commit(self, sample, moves, state):
+        if moves and not sample.get("sequence") and self.stream.conflicts(self.state, state):
+            sample.pop("recovered_pair", None)
+            sample.update(ambiguous=True, status="uncertain", decision="uncertain")
+            return sample
+        return super().commit(sample, moves, state)
 
     def step(self, ms, faces, flow=None):
         before = self.state
@@ -217,7 +228,18 @@ class StateTracker(TemporalTracker):
         sample["grip"] = "direct" if direct else "continued" if fit is not None else "lost"
         if sample.get("projected"):
             sample["grip"] = "projected"
-        if len(self.moves) != count:
+        if direct and len(self.moves) == count and sample["decision"] != "rescan":
+            recovered = self.stream.resolve(ms, self.state, self.hidden.possible, self.locked)
+            if recovered:
+                self.locked = True
+                sample["sequence"] = True
+                self.commit(sample, *recovered)
+                if not recovered[0]:
+                    self.gap_index = count
+                    sample["recovered_layout"] = True
+                for key in ("suspect", "hidden", "ambiguous", "reveal"):
+                    sample.pop(key, None)
+        if len(self.moves) != count or sample.get("sequence"):
             self.search.reset(ms, before)
             self.preview_ms = None
         elif self.locked and fit is not None:
