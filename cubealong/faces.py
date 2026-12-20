@@ -19,6 +19,7 @@ class Face:
     confidence: float
     corners: np.ndarray
     stickers: str  # R L D F B U denote colors, ? means no reliable observation
+    votes: np.ndarray | None = None  # calibrated pixel fractions, columns in palette order
 
     def project(self, points):
         return project_grid(self.corners, points)
@@ -75,8 +76,11 @@ def read_face(image, corners, confidence=1.0, *, cool=False, lighting=None, pale
         if any(np.min(np.linalg.norm(np.diff(grid, axis=i), axis=2)) < 9 for i in (0, 1)):
             return None
     if palette is not None:
-        stickers = palette.stickers(image, corners)
-        return Face(confidence, corners, stickers) if stickers.count("?") <= 7 else None
+        if hasattr(palette, "read"):
+            stickers, votes = palette.read(image, corners)
+        else:
+            stickers, votes = palette.stickers(image, corners), None
+        return Face(confidence, corners, stickers, votes) if stickers.count("?") <= 7 else None
     matrix = cv2.getPerspectiveTransform(corners, SQUARE*24)
     patch = cv2.warpPerspective(image, matrix, (72, 72))
     hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)

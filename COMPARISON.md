@@ -95,7 +95,9 @@ These references informed the design. We did not run their pipelines or use thei
 
 ### What counts as a turn
 
-Use a verified start. At least ten visible stickers across multiple fitted faces must agree with the starting state. A partial view with a single center leaves four rotations. If only one center is readable, a sticker pattern can establish grip when it matches exactly and every other rotation has at least three conflicts. Retain a legal move if any remaining registration fits. Intersect candidate sets across compatible views over 500 ms. At least three observations spanning 100 ms must support the action. At least two of them, including the final view, must have two readable centers and ten visible stickers. Count distinct sticker positions observed at least twice in those registered views. The selected move must agree with the readings and differ on at least three of these positions from standing still and two from every other move.
+The current probe starts from a known cube, either scanned or assumed solved. It requires three registered views spanning at least 100 ms with seven or more visible stickers each. With one readable center, a distinctive pattern can resolve the four possible orientations. A recent pose can also resolve a tie within 180 ms if the rotation remains close and a legal state fits exactly. A single uncertain sticker can be discounted during initial registration. Its measured color stays on screen.
+
+The probe compares staying still with 18 outer-layer turns. At least three compatible observations spanning 100 ms must support a change within a 500 ms window. At least two of those views must contain two centers and ten readable stickers. A partial final view needs three such views in the last 200 ms and a unique match. Normally, positions seen at least twice must distinguish the turn from staying still by three stickers and from other turns by two. See [motion and turn history](#motion-and-turn-history) for corroboration and recovery.
 
 A uniquely closest turn with one conflicting sticker can produce a hint if the next best alternative has at least three conflicts and staying still has at least four. A conflicting view supplies no votes. One wrong sticker can leave recent evidence intact if the same turn remains the unique closest match. The preview marks disagreements without relabeling the measured colors. Gaps over 250 ms discard pending evidence. An incompatible view for 1.5 seconds prompts the player to show another angle. Ambiguity leaves the last accepted state intact. A consistent misreading or multiple moves between observations can still fool this check.
 
@@ -111,13 +113,13 @@ PYTHONPATH=. .venv/bin/python tests/check_settled.py "$run/faces.jsonl"
 
 - **Controlled views.** The tests exercise 18 moves and their inverses in 24 grips, with whole-cube rotations between actions. They also test a wrong turn, missing centers, a single visible face, a transient glimpse, conflicting readings and recovery. These use projected grids with known geometry. Separate synthetic images test six-face calibration, dimming, glare and retaking a misoriented face.
 - **Annotated colors.** On the same 30 points as the Qbr check, both the default and calibrated readers got 26 right, left four unknown and rejected five of six hand points. The calibration proxy uses annotated colors from the other five frames. During development, Lab alone got 24 right. These frames informed the change and cannot establish an improvement on a new device.
-- **Individual turns in recorded footage.** Of 91 turns in `bef12b32`, 26 had enough time for the check. We require 20 frames before onset after allowing 18 frames for the previous move to finish, and 38 frames after onset before an eight-frame buffer for the next move. The other 65 were excluded. On the development GPU grids, **13 were correct, five were missed and eight lacked an initial grip**. No wrong or extra moves were reported in those 26 trials. Each trial starts independently from the true pre-turn state derived from the log. The tracker sees only that starting scan and the sampled camera grids. This tests single turns with known boundaries and the original color reader. It does not measure continuous solve accuracy or the new scan's accuracy.
+- **Individual turns in recorded footage.** Of 91 turns in `bef12b32`, 26 had enough time for the check. We require 20 frames before onset after allowing 18 frames for the previous move to finish, and 38 frames after onset before an eight-frame buffer for the next move. The other 65 were excluded. At `445b6db` on the development GPU grids, **13 were correct, five were missed and eight lacked an initial grip**. No wrong or extra moves were reported in those 26 trials. Each trial starts independently from the true pre-turn state derived from the log. The tracker sees only that starting scan and the sampled camera grids. This tests single turns with known boundaries and the original color reader. It does not measure continuous solve accuracy or the new scan's accuracy.
 
 ## Angle and lighting checks
 
-The camera-free stress suite compares the current code with commit `afb8ed8`. Both use the same generated trials. Two random seeds each cover 18 turns at six angles per condition, for 216 trials per row. The camera faces the player at zero yaw. Yaw and elevation in degrees are (0, 30), (−30, 30), (30, 30), (47, 12), (−18, 9) and (70, 20). Each trial starts from a known scramble with a clear starting view. A brief gap precedes the test view. Projected corners and labels stand in for the detector and sticker reader in these turn tests.
+This historical comparison measures `445b6db` against `afb8ed8`. Both use the same generated trials. Two random seeds each cover 18 turns at six angles per condition, for 216 trials per row. The camera faces the player at zero yaw. Yaw and elevation in degrees are (0, 30), (−30, 30), (30, 30), (47, 12), (−18, 9) and (70, 20). Each trial starts from a known scramble with a clear starting view. A brief gap precedes the test view. Projected corners and labels stand in for the detector and sticker reader in these turn tests.
 
-| Single turn | Earlier correct | Current correct | Current misses |
+| Single turn | Earlier correct | Correct at `445b6db` | Misses at `445b6db` |
 | --- | ---: | ---: | ---: |
 | Clear stickers | 185 | 204 | 12 |
 | Noisy corner positions | 202 | 204 | 12 |
@@ -130,21 +132,121 @@ The tracker suggests showing an adjacent face whose sticker patterns distinguish
 
 **Color check.** This separate test projects synthetic sticker pixels through the actual calibrated reader with supplied corners. The camera calibration stays fixed. A narrow grid can now pass if its projected cell centers remain at least nine pixels apart along both grid axes. A bounded correction uses consistent local white samples to retry unclear pixels. Of 1,728 sticker samples per lighting condition, correct readings rose from 1,355 to 1,547 under the cool cast and from 1,550 to 1,652 under simulated reflections. Neutral, shaded and warm readings rose from 1,620 to 1,728 each. Remaining patches were unreadable. These controlled trials do not model real skin, camera auto-exposure or detector misses.
 
-**Public recording.** We also ran the calibrated reader on `bef12b32` with the same 26 single-turn windows above. There was no guided scan, so we used the labeled sticker colors from the separate `079b18ce` recording as a proxy. With identical cached detector corners, correct estimates increased from 11 to 12. The current run missed four turns and failed to establish ten initial grips. No wrong moves were emitted. The original lighting profiles still scored 13 on these development windows. No result here establishes a gain on a different webcam.
+**Public recording.** We also ran the calibrated reader on `bef12b32` with the same 26 single-turn windows above. There was no guided scan, so we used the labeled sticker colors from the separate `079b18ce` recording as a proxy. With identical cached detector corners, correct estimates increased from 11 to 12. The run at `445b6db` missed four turns and failed to establish ten initial grips. No wrong moves were emitted. The original lighting profiles still scored 13 on these development windows. No result here establishes a gain on a different webcam.
 
-### Reproduction
+## Motion and turn history
 
-Use the [tracking setup](README.md#perspective-grids-and-pose) and both default recordings. The synthetic checks do not use a model or video. For the public recording, the first run saves detector corners locally. Use a fresh output path for each measurement. To accelerate the first extraction, substitute the GPU Python environment and append `--cuda`.
+We checked the frames behind two misses on `bef12b32`. On turn 5 the second face slipped away just before confirmation. On turn 27 a narrow side grid sampled the next sticker. Both turns now register. A separate failure near the start of the recording came from a brief white reading on the yellow center under glare. The calibrated reader retains six vote fractions per cell. A center whose leading fraction beats the runner-up by less than 0.60 is excluded from pose fitting. A red cast relative to both the other channels and the scanned white cap can also disqualify a white reading. We saw this on fingertips in `4477f867`. The reader can still mistake a hand for a sticker.
+
+The probe uses [OpenCV Lucas–Kanade optical flow](https://github.com/opencv/opencv/blob/5.x/doc/tutorials/others/optical_flow.markdown). It checks points forward and backward between two frames, then compares an outer strip with the rest of the grid in sticker coordinates. Camera movement and fingers can produce false signals. Even with a matching direction the tracker requires three recent views with two centers, two repeatedly observed changes that uniquely distinguish the turn, and four changed positions overall with a margin of three over alternatives. Motion alone never confirms a turn.
+
+If the next turn begins before the previous one settles, a short search considers combinations of legal moves from the observed intermediate position. It requires at least two views of the first change and three of the second with a unique path and repeated differences from alternatives. A gap over 250 ms cancels the search. This branch recovered a synthetic rapid pair with an unexpected second turn. It did not account for the gains in the recorded pair trials.
+
+### Recorded results
+
+We used the same cached detector corners and the same calibration proxy as in the angle checks. These recordings informed the design. The comparison uses the previous version at `445b6db`. A paired trial spans two successive turns with the same buffers as the individual check around the outside of the pair. Windows can overlap. Each starts independently from the true state before the first turn. The step function receives the camera observations without the reference actions or their timing.
+
+| Test | Previous exact | Updated exact | Updated unresolved |
+| --- | ---: | ---: | --- |
+| Single turns | 12/26 | 17/26 | 4 missing grips, 5 misses |
+| Pairs | 9/22 | 11/22 | 4 missing grips, 2 misses, 4 partial, 1 grouped |
+
+No incorrect or extra moves occurred in the single-turn trials. The paired result counts a reported `R2` for `R R` as an error even though the end position agrees. Turning off optical flow leaves singles unchanged and drops pairs to 10/22. For turns 84–85 the earlier version also got both right. Filtering warm whites removed evidence for the second turn and motion helped recover it. Across the two synthetic seeds, 202/216 occluded turns were correct, up from 201. Other single-turn and lighting totals were unchanged. All 648 negative trials were withheld. These synthetic trials supply grids and do not exercise video motion.
+
+**Continuous replay uses a different tracker.** This check feeds calibrated grids into the existing sequence search, starting once from the scramble. It tests the shared color and orientation changes. It does not use the webcam probe's motion or two-turn rules. The calibrated baseline requested a rescan before confirming any moves on all three recordings.
+
+| Clip | Updated continuous confirmations | Updated offline reconstruction |
+| --- | --- | --- |
+| `bef12b32` | 87 timed matches, 4 missed, 3 extra, no rescan | Exact 91-move sequence, two onsets outside the timing window |
+| `4477f867` | 25 confirmed before rescan, consistent with a 25-move prefix | 59 sequence edits against 142 logged turns |
+| `49904e38` | 17 confirmed before rescan, one inconsistent decision at frame 640 | 20 sequence edits against 86 logged turns |
+
+The latter two logs use approximate cutoffs. Both still fail during a continuous solve. The preset lighting profiles already matched all 91 turns on the first recording. Keep that result separate from the calibration experiment. No webcam accuracy or latency claim follows from these tests.
+
+### Reproduce motion and history checks
+
+Use the [tracking setup](README.md#perspective-grids-and-pose) with both default recordings. From the project root, create a fresh directory. Substitute the GPU Python environment and append `--cuda` to the first extraction for faster corner detection.
 
 ```bash
-run=$(mktemp -d local-data/angles.XXXXXXXX)
+run=$(mktemp -d local-data/motion.XXXXXXXX)
+clip=$(echo local-data/cubed-v1/captures/bef12b32*)
+export PYTHONPATH=.
+.venv/bin/python tests/check_camera_replay.py "$run/corners" "$run/current.jsonl"
+.venv/bin/python tests/check_settled.py "$run/current.jsonl" --pairs
+.venv/bin/python tests/check_settled.py "$run/current.jsonl" --pairs --no-motion
+.venv/bin/python -m cubealong.batch track "$run/current.jsonl" "$run/current.json" --start-file "$clip/scramble.json"
+.venv/bin/python -m cubealong.batch score "$run/current.json" "$clip/clip_ble_ground_truth.json"
+```
+
+Use the archived reader on the same corners for the baseline. The current scoring script accepts older observations without motion or vote fractions.
+
+```bash
 mkdir "$run/previous"
-git archive afb8ed8 cubealong | tar -x -C "$run/previous"
-for code in "$run/previous" .; do
-  for seed in 71 2026; do
-    PYTHONPATH="$code" .venv/bin/python tests/check_angles.py --seed "$seed"
+git archive 445b6db cubealong tests | tar -x -C "$run/previous"
+PYTHONPATH="$run/previous" .venv/bin/python "$run/previous/tests/check_camera_replay.py" "$run/corners" "$run/previous.jsonl"
+PYTHONPATH="$run/previous" .venv/bin/python tests/check_settled.py "$run/previous.jsonl" --pairs --no-motion
+```
+
+For the historical angle comparison, run the archived `tests/check_angles.py` from `445b6db` with seeds 71 and 2026 against each code directory. Use `git archive afb8ed8 cubealong` in another empty directory to obtain the earlier code. The archived camera script from `445b6db` also works with this earlier code on the same corners.
+
+For the two additional continuous checks, keep the default samples for color calibration and fetch the comparison clips.
+
+```bash
+bash scripts/fetch-samples.sh --comparison
+for id in 4477f867 49904e38; do
+  clip=$(echo local-data/cubed-v1/captures/"$id"*)
+  .venv/bin/python tests/check_camera_replay.py "$run/$id.corners" "$run/$id.jsonl" --clip "$clip"
+  .venv/bin/python -m cubealong.batch track "$run/$id.jsonl" "$run/$id.json" --start-file "$clip/scramble.json"
+  .venv/bin/python -m cubealong.batch score "$run/$id.json" "$clip/cube_session.json"
+done
+```
+
+## Additional footage
+
+### Uninterrupted speed solves
+
+We froze the settings for an initial test on three more [Cubed Data V1](https://huggingface.co/datasets/cubed-core/cubed-data-v1) clips. These are new to this benchmark but share the same recording family. For each clip we ran both the slow webcam logic and the continuous recording search with a known initial scramble. The proxy calibration still comes from a different clip. The comparison uses automatic lighting profiles on exactly the same detected grids. The reference logs have approximate time cutoffs.
+
+| Recording | Logged moves | Slow probe exact opening moves, proxy / automatic | Offline sequence edits, proxy / automatic |
+| --- | ---: | ---: | ---: |
+| `0565964f` | 85 | 1 / 1 | 61 / 13 |
+| `4a465bd7` | 114 | 0 / 0 | 26 / 73 |
+| `4c1330a4` | 83 | 0 / 7 | 47 / 17 |
+
+The slow probe ran from frame zero until its first rescan or the end, without pausing the video or resetting around turns. On `0565964f` it reported `L' R'` while the log began `L' U U R'`. The bottom row was largely hidden. The first test exposed a loss of uncertainty when the tracker moved on to a visible turn. We added a regression test and retained alternate prior states that match an unchanged view for at least three observations spanning 100 ms. If the next turn still leaves an alternative indistinguishable, the probe asks for another view and withholds the move. Both profiles now emit only `L'` here. The opening counts above are unchanged. This clip is now development data. The probe never established a grip on `4a465bd7`. The automatic profiles did better on two of the three offline reconstructions. This comparison cannot tell us how a fresh scan on the user's own cube would perform.
+
+Run the default sample setup first for the proxy colors. Use fresh output directories. The first measurement caches detector corners for the second.
+
+```bash
+bash scripts/fetch-samples.sh --motion
+run=$(mktemp -d local-data/streams.XXXXXXXX)
+export PYTHONPATH=.
+for id in 0565964f 4a465bd7 4c1330a4; do
+  clip=$(echo local-data/cubed-v1/captures/"$id"*)
+  for mode in proxy preset; do
+    opts=()
+    if [[ "$mode" == preset ]]; then opts+=(--preset); fi
+    out="$run/$id-$mode"
+    .venv/bin/python tests/check_camera_replay.py "$run/$id.corners" "$out.jsonl" --clip "$clip" "${opts[@]}"
+    .venv/bin/python tests/check_stream.py "$clip" "$out.jsonl"
+    .venv/bin/python -m cubealong.batch track "$out.jsonl" "$out.json" --start-file "$clip/scramble.json"
+    .venv/bin/python -m cubealong.batch score "$out.json" "$clip/cube_session.json"
   done
 done
-PYTHONPATH=. .venv/bin/python tests/check_camera_replay.py "$run/corners.jsonl" "$run/current.jsonl"
-PYTHONPATH="$run/previous" .venv/bin/python tests/check_camera_replay.py "$run/corners.jsonl" "$run/previous.jsonl"
+```
+
+### Other players and camera angles
+
+The following public videos have no verified starting scramble or synchronized move log for our tests. We sampled 40 frames evenly by index across the middle 80% of each video, including frames where the cube left the crop. Each frame was scored independently using the default sticker ranges. A fit means at least one face passed geometric checks. A direct view means two or more centers established a unique registration and at least ten stickers were readable. Either can still contain misread colors. These counts measure coverage. They cannot establish move accuracy.
+
+| Source on Wikimedia Commons | Center crop fits | Direct views in crop | Full frame fits | Direct views in full frame |
+| --- | ---: | ---: | ---: | ---: |
+| [Speedcuber solving a 3x3](https://commons.wikimedia.org/wiki/File:Speedcuber_solving_a_3x3.webm) by Kutay, CC BY 4.0 | 37 | 12 | 9 | 0 |
+| [One-handed solve](https://commons.wikimedia.org/wiki/File:Ernesto_Gonaz%C3%A1lez_solving_a_3x3_rubik_cube_with_one_hand.ogv) by Santamarcanda, CC BY-SA 4.0 | 35 | 5 | 21 | 0 |
+| [Solving Rubik's Cube](https://commons.wikimedia.org/wiki/File:Solving_Rubik%27s_Cube.webm) by Ozonesn, CC BY-SA 4.0 | 0 | 0 | 0 | 0 |
+
+The overhead footage was dark and the cube was small and frequently outside the central region. Fitting the full frame into the portrait input reduced detail. The sample does not isolate camera angle from lighting, scale or motion blur. Download the original videos from the source pages to a local directory and run the following with their local paths. No frames are saved by this check.
+
+```bash
+PYTHONPATH=. .venv/bin/python tests/check_views.py local-data/views/*.webm local-data/views/*.ogv
 ```

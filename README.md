@@ -41,13 +41,17 @@ Omit `--scan` for a quicker check that assumes a solved cube and uses preset lig
 
 Each estimated turn uses a fixed center color from the scan table below. For example, `L` refers to orange even if you held orange on top. Read clockwise and counterclockwise looking directly at that face. **Check mismatch** means the estimated sequence differs from a quarter turn and its undo. The tracker can misread the face or miss a turn. It does not use the instructions as evidence.
 
-The webcam check assumes one outer-layer turn at a time between steady views. It considers all four orientations of a face if only one center is visible. It can narrow the options from a single face. Accepting a move still needs repeated views with two adjacent centers and at least ten visible stickers. Several moves under cover can produce misleading results. If the first fit fails to attach a second face, the probe retries with a longer focal length for the cropped image. Brief uncertain views can keep the last instruction on screen for 250 ms. Amber and the visibility label indicate the current uncertainty.
+Pause between outer-layer turns. The webcam check follows the cube's orientation through brief obstructions and compares observations with legal moves. It can sometimes recover two different turns if it saw the intermediate position. Several turns under cover can still produce misleading results. Repeated views with two adjacent centers and at least ten visible stickers are needed for confirmation. The last frame can show less if earlier measurements were strong.
+
+Small movements of a row or column can support a turn already indicated by the stickers. A hand sliding across the cube can create similar motion. The probe keeps the previous grayscale frame in memory for this check. The calibrated reader also checks for glare on a center and a red cast on a patch that might be a fingertip. **One center visible** means the grid pattern or a recent grip is helping place a partially covered face. Show both centers again if the estimate stalls.
+
+If the first fit fails to attach a second face, the probe retries with a longer focal length for the cropped image. Brief uncertain views can keep the last instruction on screen for 250 ms. Amber and the visibility label indicate the current uncertainty.
 
 **Possible** is a hint. It never changes the cube or adds a move to the history. An amber ring marks a reading that conflicts with the closest legal state. The conflict could be a color error, hidden sticker or missed move. Tilt the cube to show more of the changing row. The check combines compatible views over half a second. When possible it names two adjacent centers to show together. Rotate the whole cube to reveal them, keeping the layers fixed.
 
 **Stop camera** releases the device. Escape closes the window. Only capture progress, decision and visibility counts, grip status, first pause time and turn names go to the terminal. The probe has no video or audio recording, network upload or saved calibration. It tests visibility, turns and recovery. The player-facing 3D coach is still ahead.
 
-Run the camera-free checks after the setup above. The [angle and lighting results](COMPARISON.md#angle-and-lighting-checks) include limitations and instructions for replaying a public recording with the webcam reader.
+Run the camera-free checks after the setup above. See the [recording benchmarks](COMPARISON.md#motion-and-turn-history) for the single-turn, paired-turn and continuous replay commands, results and limitations.
 
 ```bash
 .venv/bin/python -m unittest discover -s tests

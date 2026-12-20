@@ -91,6 +91,12 @@ def fit_pose(faces, shape, focal=None):
             cells = [indices(CELLS @ r.T) for _, r in attached]
             for (face, _), slots in zip(attached, cells):
                 colors[slots] = [FACES.index(c) if c != "?" else 0 for c in face.stickers]
+                if face.votes is not None:
+                    # A contested center can flip the inferred grip by 180 degrees.
+                    # Keep the raw observation available for the preview.
+                    first, second = sorted(face.votes[4], reverse=True)[:2]
+                    if first-second < .60:
+                        colors[slots[4]] = 0
             return Pose(rot, t.ravel(), float(rms), [f for f, _ in attached], colors, cells)
         attached.pop()
     return None

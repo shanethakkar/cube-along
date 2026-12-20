@@ -1,13 +1,15 @@
-"""Check one slow turn between stable views. No access to lesson prompts."""
+"""Track slow turns between steady views. No access to lesson prompts."""
 
 from collections import deque
 
+import cv2
 import numpy as np
 
 from .faces import CENTERS
 from .geometry import NORMALS, dot
-from .pose import CENTER, SLOTS, fit_pose, indices
+from .pose import CENTER, ROTATIONS, SLOTS, fit_pose, indices
 from .scan import TOP, face_points
+from .sequence import HiddenTurn, TurnPair
 from .tracking import ACTIONS, CANONICAL, PERMUTATIONS, initial_state
 from .vision import FACES
 
@@ -31,6 +33,21 @@ def reveal_pair(pose, states, matches):
             scores[anchor, face] = (np.count_nonzero(differences), face not in known,
                                     int(differences.sum()))
     return max(scores, key=scores.get)
+
+
+def reliability(pose):
+    """Separate a patch's competing color votes from foreshortening of the grid."""
+    weights = np.ones(54)
+    for face, slots in zip(pose.faces, pose.cells):
+        if face.votes is None:
+            continue
+        top = np.sort(face.votes, axis=1)[:, -2:]
+        weights[slots] = top[:, 1] - top[:, 0]
+        edges = face.corners - np.roll(face.corners, 1, axis=0)
+        area = cv2.contourArea(face.corners)
+        if area < .24*np.max(np.sum(edges**2, axis=1)):
+            weights[slots] *= .5
+    return weights
 
 
 def observation(faces):
@@ -75,46 +92,102 @@ class SettledTracker:
         self.previous = None
         self.last_clean = None
         self.conflict_since = None
+        self.pair = TurnPair()
+        self.hidden = HiddenTurn()
+        self.rotation = None
+        self.oriented_at = None
+        self.slots = None
+        self.slide = None
 
-    def step(self, ms, faces):
+    def register(self, ms, sample, pose, fits, per_grip):
+        """Choose an orientation from centers, the pattern or a recent 3D pose."""
+        rotations = pose.rotation @ ROTATIONS[fits].transpose(0, 2, 1)
+        scores = per_grip.min(axis=1) if self.locked else per_grip[:, 0]
+        choice = int(scores.argmin())
+        if len(fits) > 1:
+            margin = np.partition(scores, 1)[1] - scores[choice]
+            if scores[choice] > 1 or margin < 3:
+                if self.oriented_at is None or ms-self.oriented_at > 180:
+                    return None
+                cosines = ((self.rotation*rotations).sum(axis=(1, 2))-1)/2
+                choice = int(cosines.argmax())
+                if cosines[choice] <= .9 or scores[choice] != 0:
+                    return None
+                # Never break a tie in favor of a turn over an unchanged state.
+                if per_grip[:, 0].min() == 0 and per_grip[choice, 0]:
+                    return None
+                sample["continued"] = True
+            sample["pattern_grip"] = True
+        self.slots = SLOTS[fits[choice], pose.cells[0]]
+        if not sample.get("continued") and scores[choice] == 0:
+            self.rotation, self.oriented_at = rotations[choice], ms
+        return choice
+
+    def step(self, ms, faces, flow=None):
         sample, pose, fits = observation(faces)
+        if self.slide and ms-self.slide[0] > 350:
+            self.slide = None
+        if self.locked and flow is not None and self.slots is not None:
+            turn = flow.turn(self.slots)
+            if turn:
+                self.slide = ms, turn
+        self.slots = None
+        if self.slide:
+            sample["slide"] = self.slide[1]
         if self.last_clean is None or ms - self.last_clean > 250:
             self.evidence.clear()
             self.start_views.clear()
+            self.pair.clear()
+            self.hidden.times.clear()
         if self.previous is None or ms - self.previous > 250:
             self.conflict_since = None
         if not len(fits) or sample["visible"] < 6:
             return sample
-        # With one center, keep all four possible twists of the visible face.
-        # A move is plausible if ANY registration agrees with the camera.
-        readings = pose.colors[CANONICAL[fits]]
         states = self.state[PERMUTATIONS]
-        errors = (readings[:, None] != 0) & (readings[:, None] != states)
         direct = len(fits) == 1 and sample["visible"] >= 10
+        readings = pose.colors[CANONICAL[fits]]
+        errors = (readings[:, None] != 0) & (readings[:, None] != states)
         per_grip = errors.sum(axis=2)
-        if len(fits) > 1 and sample["visible"] >= 10:
-            # A second center may be covered. Require a unique, exact fit
-            # across the visible sticker pattern on at least two faces.
-            # Include every legal turn once the starting scan is registered.
-            scores = per_grip.min(axis=1) if self.locked else per_grip[:, 0]
-            if scores.min() == 0 and np.partition(scores, 1)[1] >= 3:
-                choice = [scores.argmin()]
-                fits = fits[choice]
-                readings, errors, per_grip = readings[choice], errors[choice], per_grip[choice]
-                sample["pattern_grip"] = True
-        anchored = direct or sample.get("pattern_grip", False)
+        choice = self.register(ms, sample, pose, fits, per_grip)
+        anchored = choice is not None and sample["visible"] >= (10 if self.locked else 7)
         if not anchored and not self.locked:
             return sample
-        costs = per_grip.min(axis=0)
+        # If the orientation is still unknown, keep any move consistent
+        # with at least one of the four twists around the visible center.
+        costs = per_grip.min(axis=0) if choice is None else per_grip[choice]
         matches = costs == 0
+        if anchored:
+            fit = fits[choice]
+            wrong = errors[choice]
+            penalties = wrong @ reliability(pose)[CANONICAL[fit]]
+        if not self.locked and anchored and costs[0] == 1 and penalties[0] < .75:
+            # One unreliable non-center may help register a known start.
+            # Never use this exception as evidence of a turn.
+            sample["suspect"] = conflicts(pose, fit, wrong[0])
+            sample["weak_start"] = True
+            matches[0] = True
+        if self.locked and direct:
+            pair = self.pair.observe(ms, states, readings[0], costs)
+            if pair and not self.hidden.possible.any():
+                moves, self.state = pair
+                self.moves.extend(moves)
+                self.pair.clear()
+                self.hidden.clear()
+                self.evidence.clear()
+                self.slide = self.conflict_since = None
+                self.previous = self.last_clean = ms
+                sample.update(decision="ready", status="tracked", recovered_pair=True)
+                return sample
         if anchored:
             self.previous = ms
             sample["status"] = "uncertain"
             sample["conflicts"] = int(costs.min() if self.locked else costs[0])
+            if sample.get("weak_start"):
+                sample["conflicts"] = 0
             if sample["conflicts"]:
-                best = costs.argmin() if self.locked else 0
+                best = penalties.argmin() if self.locked else 0
                 if not self.locked or (costs == costs[best]).sum() == 1:
-                    sample["suspect"] = conflicts(pose, fits[0], errors[0, best])
+                    sample["suspect"] = conflicts(pose, fit, wrong[best])
                     if (best and costs[best] == 1 and costs[0] >= 4
                             and np.partition(costs, 1)[1] >= 3):
                         sample["closest"] = ACTIONS[best]
@@ -146,6 +219,8 @@ class SettledTracker:
             if not anchored:
                 sample["reveal"] = reveal_pair(pose, states, matches)
                 return sample
+            if self.locked:
+                self.hidden.observe(ms, matches)
             if self.locked and matches[1:].any():
                 sample["ambiguous"] = True
                 sample["reveal"] = reveal_pair(pose, states, matches)
@@ -163,6 +238,10 @@ class SettledTracker:
                 sample["decision"] = "ready"
             return sample
 
+        return self.changed(ms, sample, pose, states, matches, direct,
+                            readings[choice] if anchored else None)
+
+    def changed(self, ms, sample, pose, states, matches, direct, reading):
         # Only actual evidence of change enters this window. Incompatible
         # views drop older hypotheses. No history survives a confirmed move.
         while self.evidence and ms-self.evidence[0][0] > 500:
@@ -173,29 +252,55 @@ class SettledTracker:
             if not possible.any():
                 self.evidence.clear()
                 possible = matches
-        self.evidence.append((ms, matches, readings[0] if anchored else None, direct))
+        self.evidence.append((ms, matches, reading, direct))
         sample["possible"] = [ACTIONS[i] for i in np.flatnonzero(possible)]
         if not direct or possible.sum() != 1:
             sample["reveal"] = reveal_pair(pose, states, possible)
-        if not direct:
+        # A quick change of angle may hide the second center by the
+        # final frame. Require independent multi-face evidence first.
+        recent = [e for e in self.evidence if e[3] and ms-e[0] <= 200]
+        sliding = self.slide and self.slide[1] in sample["possible"]
+        supported = len(recent) >= 3
+        if not direct and not (supported and matches.sum() == 1 and possible.sum() == 1):
             return sample
         if possible.sum() != 1:
             sample["ambiguous"] = True
             return sample
         best = possible.argmax()
         sample.update(status="tracked", decision="provisional", pending=[ACTIONS[best]])
-        registered = [e[2] for e in self.evidence if e[2] is not None]
+        readings_seen = [e[2] for e in self.evidence if e[2] is not None]
         if sum(e[3] for e in self.evidence) < 2 or len(self.evidence) < 3 or ms-self.evidence[0][0] < 100:
             return sample
         # Count distinct observed stickers, never repeated votes at one spot.
         # Single-face views can narrow possibilities but cannot replace the
         # evidence required from uniquely registered multi-face views.
-        visible = np.count_nonzero(registered, axis=0) >= 2
-        differences = (states[:, visible] != states[best, visible]).sum(axis=1)
-        if differences[0] < 3 or np.delete(differences, best).min() < 2:
+        seen = np.count_nonzero(readings_seen, axis=0)
+        differs = states != states[best]
+        repeated = differs[:, seen >= 2].sum(axis=1)
+        margin = np.delete(repeated, best).min()
+        strong = repeated[0] >= 3 and margin >= 2
+        if not strong and sliding and direct and len(recent) >= 3:
+            # Relative motion can corroborate complementary views. Require
+            # a unique choice even using only repeated sticker positions.
+            combined = differs[:, seen >= 1].sum(axis=1)
+            strong = (repeated[0] >= 2 and margin >= 1 and combined[0] >= 4
+                      and np.delete(combined, best).min() >= 3)
+            sample["motion_supported"] = bool(strong)
+        if not strong:
             sample["ambiguous"] = True
             sample["reveal"] = reveal_pair(pose, states, possible)
             return sample
+        alternatives = self.hidden.alternatives(states, best, readings_seen)
+        if alternatives is not None:
+            sample.update(ambiguous=True, decision="uncertain", pending=[], hidden=True,
+                          status="uncertain", reveal=reveal_pair(
+                              pose, alternatives, np.ones(len(alternatives), bool)))
+            return sample
+        self.hidden.clear()
+        self.slide = None
+        self.pair.clear()
+        sample.pop("reveal", None)
+        sample["partial_finish"] = not direct
         self.moves.append(ACTIONS[best])
         self.state = states[best].copy()
         self.evidence.clear()

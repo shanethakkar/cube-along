@@ -1,0 +1,49 @@
+"""Stress the slow probe on an uninterrupted, unprompted solve from one known start."""
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+
+from cubealong.batch import recording_start, reference_moves
+from cubealong.motion import Flow
+from cubealong.scan import TOP, face_points
+from cubealong.settled import SettledTracker
+from cubealong.tracking import common_length, load_grids, measured_faces, starting_cube
+
+
+def check(clip, path):
+    header, rows = load_grids(path)
+    with (clip/"video.mp4").open("rb") as stream:
+        if header["sha256"] != hashlib.file_digest(stream, "sha256").hexdigest():
+            raise ValueError("Grids belong to a different recording")
+    scramble, scan = recording_start(json.loads((clip/"scramble.json").read_text()))
+    state = starting_cube(scramble, scan)
+    tracker = SettledTracker({f: "".join(state[p] for p in face_points(f)) for f in TOP})
+    locked = stop = None
+    for row in rows:
+        flow = Flow(**row["flow"]) if row.get("flow") else None
+        sample = tracker.step(row["frame"]*1000/header["fps"], measured_faces(row), flow)
+        if locked is None and tracker.locked:
+            locked = row["frame"]
+        if sample["decision"] == "rescan":
+            stop = row["frame"]
+            break
+
+    reference = clip/"clip_ble_ground_truth.json"
+    if not reference.exists():
+        reference = clip/"cube_session.json"
+    result = dict(source=header, scramble=scramble, scan=scan)
+    logged = reference_moves(result, json.loads(reference.read_text()))
+    expected = [move["move"] for move in logged]
+    print(clip.name[:8], dict(grip_frame=locked, rescan_frame=stop, logged=len(expected),
+                               exact_prefix=common_length(tracker.moves, expected),
+                               estimated=tracker.moves))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("clip", type=Path)
+    parser.add_argument("grids", type=Path)
+    args = parser.parse_args()
+    check(args.clip, args.grids)

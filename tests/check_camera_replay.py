@@ -1,6 +1,7 @@
 """Replay a calibrated webcam reader without opening a camera. Uses public clips."""
 
 import argparse
+from dataclasses import asdict
 import hashlib
 import json
 from pathlib import Path
@@ -10,12 +11,13 @@ import cv2
 from check_settled import CLIP, check
 from compare_qbr import NAMES, palette, samples
 from cubealong.calibration import Palette
-from cubealong.faces import Detector, read_grids
+from cubealong.faces import Detector, Lighting, read_grids, resample
+from cubealong.motion import Motion
 from cubealong.review import letterbox
 
 
-def extract(cache, *, cuda=False):
-    path = CLIP/"video.mp4"
+def extract(cache, clip, *, cuda=False):
+    path = clip/"video.mp4"
     video = cv2.VideoCapture(str(path))
     detector = Detector(cuda=cuda)
     with path.open("rb") as stream:
@@ -39,15 +41,24 @@ def extract(cache, *, cuda=False):
         video.release()
 
 
-def measure(cache, output):
+def measure(cache, output, clip, *, preset=False):
     # The recording has no scan. Use the color examples from a different
     # clip. No turn information enters the detector or the color reader.
-    colors = palette(list(samples()), None)
-    calibrated = Palette({f: [colors[name]]*9 for f, name in NAMES.items()})
-    video = cv2.VideoCapture(str(CLIP/"video.mp4"))
+    lighting = Lighting() if preset else None
+    calibrated = None
+    if not preset:
+        colors = palette(list(samples()), None)
+        calibrated = Palette({f: [colors[name]]*9 for f, name in NAMES.items()})
+    motion = Motion()
+    path = clip/"video.mp4"
+    with path.open("rb") as source:
+        digest = hashlib.file_digest(source, "sha256").hexdigest()
+    video = cv2.VideoCapture(str(path))
     try:
         with cache.open() as stream, output.open("x") as dest:
             header = json.loads(next(stream))
+            if header["sha256"] != digest or header["stride"] != 4:
+                raise ValueError("Use a stride-four cache from the same video")
             print(json.dumps(header), file=dest)
             for i in range(header["frames"]):
                 if not video.grab():
@@ -58,10 +69,18 @@ def measure(cache, output):
                 ok, raw = video.retrieve()
                 if index != i or not ok:
                     raise ValueError(f"Cannot match frame {i}")
-                faces = read_grids(letterbox(raw), detected, palette=calibrated)
-                rows = [dict(corners=f.corners.tolist(), stickers=f.stickers, confidence=f.confidence)
-                        for f in faces]
-                print(json.dumps(dict(frame=i, faces=rows)), file=dest)
+                image = letterbox(raw)
+                faces = read_grids(image, detected, lighting, palette=calibrated)
+                if lighting and lighting.finish_frame():
+                    faces = resample(image, faces)
+                flow = motion.step(1000*i/header["fps"], image, faces)
+                rows = []
+                for f in faces:
+                    row = dict(corners=f.corners.tolist(), stickers=f.stickers, confidence=f.confidence)
+                    if f.votes is not None:
+                        row["votes"] = f.votes.round(4).tolist()
+                    rows.append(row)
+                print(json.dumps(dict(frame=i, faces=rows, flow=asdict(flow) if flow else None)), file=dest)
     finally:
         video.release()
 
@@ -70,9 +89,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cache", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--clip", type=Path, default=CLIP)
+    parser.add_argument("--preset", action="store_true", help="Use automatic lighting profiles")
     parser.add_argument("--cuda", action="store_true")
     args = parser.parse_args()
     if not args.cache.exists():
-        extract(args.cache, cuda=args.cuda)
-    measure(args.cache, args.output)
-    check(args.output)
+        extract(args.cache, args.clip, cuda=args.cuda)
+    measure(args.cache, args.output, args.clip, preset=args.preset)
+    if args.clip.resolve() == CLIP.resolve():
+        check(args.output)

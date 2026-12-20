@@ -10,6 +10,7 @@ from PIL import Image, ImageDraw
 from .calibration import GUIDE, NAMES, ORDER, GuidedScan
 from .faces import CENTERS, GridReader, project_grid
 from .geometry import COLORS, SOLVED, moved
+from .motion import Motion
 from .settled import SettledTracker
 from .scan import TOP, read_scan
 
@@ -55,6 +56,8 @@ def visibility(sample, grids):
         return "No readable grid"
     if not sample["faces"]:
         return "Grid geometry unclear"
+    if sample.get("weak_start"):
+        return "Weak sticker reading"
     if sample["faces"] == 1:
         return "Only one face fits"
     if sample["status"] == "lost":
@@ -63,6 +66,8 @@ def visibility(sample, grids):
         return "Show another side"
     if sample["conflicts"]:
         return "Colors disagree"
+    if sample.get("pattern_grip"):
+        return "One center visible"
     if sample["visible"] < 10:
         return "Too few stickers"
     return "Clear view"
@@ -101,6 +106,7 @@ class Probe:
 
     def __init__(self, scan=None):
         self.tracker = SettledTracker(scan)
+        self.motion = Motion()
         self.start = read_scan(scan) if scan is not None else SOLVED
         self.counts = Counter()
         self.views = Counter()
@@ -114,8 +120,9 @@ class Probe:
         self.last_ready = None
         self.last_instruction = None
 
-    def step(self, ms, faces):
-        sample = self.tracker.step(ms, faces)
+    def step(self, ms, faces, image=None):
+        flow = self.motion.step(ms, image, faces) if image is not None else None
+        sample = self.tracker.step(ms, faces, flow)
         sample["view"] = visibility(sample, len(faces))
         self.views[sample["view"]] += 1
         self.grids[len(faces)] += 1
@@ -371,7 +378,7 @@ class Window:
                 self.timer = self.root.after(15, self.tick)
                 return
             faces = self.reader(image, palette=self.palette) if self.palette else self.reader(image)
-            sample, title, hint = self.probe.step(ms, faces)
+            sample, title, hint = self.probe.step(ms, faces, image)
             self.photo = ImageTk.PhotoImage(preview(image, faces, sample.get("suspect", ())))
             self.video.itemconfigure(self.item, image=self.photo)
             clear = self.probe.locked and sample["decision"] == "ready"

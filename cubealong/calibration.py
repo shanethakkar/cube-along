@@ -58,9 +58,19 @@ class Palette:
         labels = distances.argmin(axis=-1)
         first, second = np.moveaxis(np.partition(distances, 1, axis=-1)[..., :2], -1, 0)
         uncertain = (bgr.max(axis=-1) < 60) | (first > 30) | (second-first < 5) | (first > .8*second)
+        # A finger covering a whole patch can win a unanimous white vote.
+        # Reject a red cast relative to the scanned cap even in shadow.
+        balanced = bgr / np.maximum(self.white, 1)
+        red_cast = balanced[..., 2] > 1.16 * balanced[..., :2].max(axis=-1)
+        red_cast &= bgr[..., 2] > 1.12 * bgr[..., :2].max(axis=-1)
+        uncertain |= (labels == ORDER.index("U")) & red_cast
         return np.where(uncertain, len(ORDER), labels)
 
     def stickers(self, image, corners):
+        return self.read(image, corners)[0]
+
+    def read(self, image, corners):
+        """Keep the fraction of the patch supporting each color, including abstentions."""
         pixels = patches(image, corners)
         labels = self.classify(pixels)
         # White stickers on this plane can reveal a change of color cast
@@ -77,8 +87,9 @@ class Palette:
                     adjusted = np.clip(pixels[unclear]*np.clip(gain, .8, 1.25), 0, 255)
                     labels[unclear] = self.classify(adjusted)
         counts = np.bincount((labels + 7*np.arange(9)[:, None]).ravel(), minlength=63)
-        return "".join(ORDER[row.argmax()] if row.max() >= 87 else "?"
-                       for row in counts.reshape(9, 7)[:, :6])
+        counts = counts.reshape(9, 7)[:, :6]
+        stickers = "".join(ORDER[row.argmax()] if row.max() >= 87 else "?" for row in counts)
+        return stickers, counts / labels.shape[1]
 
 
 def check_center(face, bgr):
