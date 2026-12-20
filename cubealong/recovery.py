@@ -17,8 +17,8 @@ ROLLS = np.stack([np.rot90(FACE_CELLS[f].reshape(3, 3), n).ravel()
                   for f in FACES[1:] for n in range(4)])
 
 
-def evidence(faces):
-    """Return registered readings and separate partial patterns for ranking only."""
+def measure(faces):
+    """Keep display pose and registered readings from the same measured grids."""
     measured = [f for f in faces if not f.projected]
     _, pose, fits = observation(measured)
     views = pose.colors[CANONICAL[fits]] if len(fits) else np.empty((0, 54), np.uint8)
@@ -45,7 +45,12 @@ def evidence(faces):
             continue
         slots = ROLLS[4*(center-1):4*center] if center else ROLLS
         patterns.append((slots[:, visible], colors[visible]))
-    return views, patterns
+    return pose, fits, views, patterns
+
+
+def evidence(faces):
+    """Return registered readings and separate partial patterns for ranking only."""
+    return measure(faces)[2:]
 
 
 def readings(faces):

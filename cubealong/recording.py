@@ -42,7 +42,7 @@ class Recording:
         self.encoder.stdin.write(image.tobytes())
         row = dict(frame=self.frames, sync="index", ms=ms-self.first, phase=phase, view=sample["view"],
                    decision=sample["decision"], estimates=moves)
-        for key in ("layer_preview", "pose_forecast", "path_recovered"):
+        for key in ("layer_preview", "pose_forecast", "path_recovered", "comparison"):
             if key in sample:
                 row[key] = sample[key]
         if "layout" in sample:

@@ -2,6 +2,7 @@
 
 import argparse
 from collections import Counter
+from pathlib import Path
 from time import monotonic
 
 import cv2
@@ -256,8 +257,13 @@ class Probe:
 
 class Window:
     def __init__(self, root, reader, device, *, guided=False, rotate=False, baseline=False,
-                 temporal=False, estimate=False, predict=False):
+                 temporal=False, estimate=False, predict=False, models=None, rapid=True):
         import tkinter as tk
+        self.models, self.rapid = models, rapid
+        self.comparison = None
+        if models is not None:
+            estimate = baseline = True
+            rotate = rotate or not guided
         self.root, self.reader, self.device = root, reader, device
         self.capture = self.timer = None
         self.guided = guided or rotate
@@ -271,13 +277,19 @@ class Window:
         self.automatic = True
         self.scan = self.palette = None
         mode = "State estimation" if estimate else "Experimental tracking" if temporal else "Webcam check"
+        if models is not None:
+            mode = "Tracker comparison"
         root.title(f"CubeAlong  /  {mode}")
         root.configure(bg=BG)
         root.resizable(False, False)
         self.video = tk.Canvas(root, width=342, height=608, bg="#161F30", highlightthickness=0)
         self.video.grid(row=0, column=0, padx=16, pady=16)
         self.item = self.video.create_image(0, 0, anchor="nw")
-        self.panel = ModelPanel(root)
+        if models is not None:
+            from .comparison_panel import ComparisonPanel
+            self.panel = ComparisonPanel(root)
+        else:
+            self.panel = ModelPanel(root)
         side = tk.Frame(root, width=408, height=608, bg=BG)
         side.grid(row=0, column=2, padx=(6, 20))
         side.pack_propagate(False)
@@ -289,7 +301,8 @@ class Window:
             widget.pack(fill="x", pady=(6, 8))
             return widget
 
-        label("CUBEALONG    /    CAMERA CHECK", 12, MINT, True)
+        label("CUBEALONG    /    "+("TRACKER COMPARISON" if models is not None else "CAMERA CHECK"),
+              12, MINT, True)
         self.status = label("Camera off", 23, TEXT, True)
         if rotate:
             intro = "Start solved. Slowly rotate the whole cube to show all six colors in any order."
@@ -299,7 +312,8 @@ class Window:
             intro = "Start with a solved cube. The preview uses the center of the image."
         self.hint = label(intro, 15)
         self.stats = label("", 12, MUTED)
-        self.caption = label("ESTIMATED TURNS", 11, MUTED, True)
+        self.turn_caption = "ORIGINAL TRACKER    /    YOUR GRIP" if models is not None else "TURNS IN YOUR GRIP"
+        self.caption = label(self.turn_caption if models is not None else "ESTIMATED TURNS", 11, MUTED, True)
         self.history = label("—", 18, MINT, True)
         self.latest = label("", 12, MUTED)
         self.action = tk.Button(side, command=self.accept, bg=MINT, fg=BG,
@@ -417,6 +431,9 @@ class Window:
                 return
             start = None if isinstance(self.scan, RotationScan) else self.scan.scan
             self.probe = Probe(start, temporal=self.temporal, estimate=self.estimate)
+            if self.models is not None:
+                from .live import LiveRecovery
+                self.comparison = LiveRecovery(self.models, start, rapid=self.rapid)
             self.panel.reset(waiting=True)
             self.record.configure(state="normal")
             self.privacy.configure(text="RECORDING OFF  ·  Click Record to save", fg=AMBER)
@@ -426,7 +443,7 @@ class Window:
             self.start = monotonic()
             self.action.pack_forget()
             self.switch.pack_forget()
-            self.caption.configure(text="TURNS IN YOUR GRIP")
+            self.caption.configure(text=self.turn_caption)
             self.history.configure(text="—")
             self.latest.configure(text="")
             self.video.delete("scan")
@@ -577,7 +594,7 @@ class Window:
         if not self.guided:
             self.record.configure(state="normal")
             self.panel.reset(waiting=True)
-            self.caption.configure(text="TURNS IN YOUR GRIP")
+            self.caption.configure(text=self.turn_caption)
         self.history.configure(text="—")
         self.latest.configure(text="")
         if self.guided:
@@ -611,7 +628,15 @@ class Window:
             sample, title, hint = self.probe.step(ms, faces, image)
             if self.predict:
                 sample["pose_forecast"] = self.memory.recovered_side is not None
-            self.panel.update(self.probe.model, ms, sample)
+            if self.comparison is None:
+                self.panel.update(self.probe.model, ms, sample)
+            else:
+                # Same frame, time and measured grids. Neither search gets the step prompt.
+                info = self.comparison.step(ms, image, faces)
+                original = self.probe.tracker
+                info["differences"] = int((original.state != self.comparison.search.anchor).sum())
+                sample["comparison"] = info
+                self.panel.update(original, self.comparison, ms, sample)
             phase = self.phase+1 if self.baseline else None
             if self.recording is not None:
                 try:
@@ -635,7 +660,10 @@ class Window:
                     sample["decision"], "Uncertain")
                 view = f"{status} · {view}"
             stats = f"{view}\n{faces_seen} {noun}   /   {visible} stickers   /   {fps:.1f} fps"
-            if self.estimate:
+            if self.comparison is not None:
+                stats = f"Camera   /   {faces_seen} {noun}   /   {visible} stickers   /   {fps:.1f} fps"
+                stats += f"\nOriginal   /   {view}"
+            elif self.estimate:
                 stats += f"\nGrip {sample['grip']}   ·   Layout {sample['layout']}"
             self.stats.configure(fg=AMBER if self.baseline and not clear else MUTED, text=stats)
             history = self.probe.model.history
@@ -668,6 +696,10 @@ class Window:
             print("Camera off.", dict(self.probe.counts), "Estimated", self.probe.moves, flush=True)
             print("Readable grids per frame", dict(self.probe.grids), "Views", dict(self.probe.views),
                   "Grip found", self.probe.locked, "First pause (ms)", self.probe.first_pause, flush=True)
+        if self.comparison is not None:
+            print("Experimental layout updates", self.comparison.changes,
+                  "Revisions", self.comparison.revisions, flush=True)
+            self.comparison = None
         self.finish_recording()
         self.record.configure(state="disabled")
         self.palette = self.scan = self.probe = None
@@ -677,7 +709,7 @@ class Window:
         self.switch.pack_forget()
         self.video.delete("scan")
         self.video.delete("outline")
-        self.caption.configure(text="TURNS IN YOUR GRIP")
+        self.caption.configure(text=self.turn_caption)
         if self.privacy["text"].startswith("RECORDING OFF"):
             self.privacy.configure(text="No recording saved", fg=MUTED)
         if self.guided:
@@ -705,14 +737,27 @@ def main():
     parser.add_argument("--temporal", action="store_true", help="Try the experimental tracker with a guided scan")
     parser.add_argument("--estimate", action="store_true", help="Recover layouts independently of turn history")
     parser.add_argument("--predict", action="store_true", help="Try short 3D forecasts after seam tracking fails")
+    parser.add_argument("--compare", nargs=2, type=Path, metavar=("TURNS", "ACTIVITY"),
+                        help="Compare the original tracker and experimental recovery using two local checkpoints")
+    parser.add_argument("--partial-only", action="store_true", help="Disable extra rapid-turn searches in comparison")
     args = parser.parse_args()
-    if args.predict and not args.estimate:
+    if args.partial_only and not args.compare:
+        parser.error("--partial-only requires --compare")
+    models = None
+    if args.compare:
+        from .live import LiveModels
+        try:
+            models = LiveModels(*args.compare, "cuda" if args.cuda else "cpu")
+        except (ImportError, OSError, RuntimeError, ValueError, KeyError) as error:
+            parser.error(f"Cannot load comparison. Use the training environment and both checkpoints. {error}")
+    if args.predict and not (args.estimate or args.compare):
         parser.error("--predict requires --estimate")
-    if (args.temporal or args.estimate) and not (args.scan or args.rotate):
+    if (args.temporal or args.estimate) and not (args.scan or args.rotate or args.compare):
         parser.error("--temporal and --estimate need --scan or --rotate for calibrated color votes")
     reader = GridReader(cuda=args.cuda)
     window = Window(tk.Tk(), reader, args.device, guided=args.scan, rotate=args.rotate, baseline=args.baseline,
-                    temporal=args.temporal, estimate=args.estimate, predict=args.predict)
+                    temporal=args.temporal, estimate=args.estimate, predict=args.predict,
+                    models=models, rapid=not args.partial_only)
     try:
         window.root.mainloop()
     finally:

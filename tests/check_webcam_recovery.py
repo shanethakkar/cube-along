@@ -10,16 +10,11 @@ import numpy as np
 
 from check_continuous import replay
 from check_tracking import align, video
+from cubealong.live import history_indices as indices
 from cubealong.recovery import evidence
 from cubealong.teacher import thumbnail
 from cubealong.tracking import initial_state, measured_faces
 from cubealong.turns import infer, load_pair
-
-
-def indices(times, history):
-    """Sample at the training cadence, padding only with the earliest available image."""
-    offsets = np.arange(history-1, -1, -1)*(1000/30)
-    return np.maximum(0, np.searchsorted(times, times[:, None]-offsets, side="right")-1)
 
 
 def samples(folder):

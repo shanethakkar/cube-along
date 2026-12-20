@@ -1,4 +1,4 @@
-"""Offline labels from public solve logs. Never imported by the camera tracker."""
+"""Offline labels from public solve logs and the shared camera crop."""
 
 import argparse
 import hashlib

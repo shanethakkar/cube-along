@@ -61,13 +61,15 @@ class RecordingTests(unittest.TestCase):
                 for grid in grids:
                     grid.votes = np.eye(6)[[ORDER.index(c) for c in grid.stickers]]
                     grid.visibility = np.linspace(.5, 1, 9)
-                sample = dict(view="Test", decision="uncertain", layer_preview=dict(move="B", degrees=20))
+                sample = dict(view="Test", decision="uncertain", layer_preview=dict(move="B", degrees=20),
+                              comparison=dict(status="partial", changes=0, differences=12))
                 recorder.write(image, 500+i*40, sample,
                                ["L"], 4, faces=grids, flow=Flow(False))
             path = recorder.close().parent/"frames.jsonl"
             lines = path.read_text().splitlines()
             row = json.loads(lines[0])
             self.assertEqual(row["layer_preview"], dict(move="B", degrees=20))
+            self.assertEqual(row["comparison"], sample["comparison"])
             self.assertFalse(row["flow"]["moving"])
             self.assertEqual(len(row["faces"][0]["votes"]), 9)
             np.testing.assert_array_equal(measured_faces(row)[0].visibility, np.linspace(.5, 1, 9))

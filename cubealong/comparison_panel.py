@@ -1,0 +1,154 @@
+"""Compare sticker layouts in one display-only grip, even when a tracker pauses."""
+
+import numpy as np
+
+from .estimation import sticker_map
+from .geometry import COLORS
+from .model_view import CAMERA, LABELS, PANEL, PLAYER, PRESENTATION, render
+
+TEXT, MUTED = "#F3F6FA", "#A8B6CA"
+MINT, AMBER, BLUE = "#64E4C5", "#FFC174", "#95C3FF"
+
+
+def comparison_basis(rotation, camera):
+    return (CAMERA if camera else PRESENTATION @ PLAYER) @ rotation
+
+
+def grip_label(view, ms):
+    if view.seen is None:
+        return "Show two centers"
+    if ms-view.seen > 300:
+        return "Grip lost · holding last angle"
+    if view.seen != ms or view.partial:
+        return "Partial grip · show two centers"
+    return "Following your grip"
+
+
+class ComparisonPanel:
+    def __init__(self, root):
+        import tkinter as tk
+
+        width = max(448, min(656, root.winfo_screenwidth()-860))
+        half = width//2
+        self.size = min(296, half-12)
+        self.x = (half//2, half+half//2)
+        self.canvas = c = tk.Canvas(root, width=width, height=608, bg=PANEL, highlightthickness=0)
+        c.grid(row=0, column=1, padx=(0, 12))
+        self.camera = self.guesses = False
+        self.buttons = []
+        for i, label in enumerate(("Your view", "Camera view", "Show guesses")):
+            button = tk.Button(c, text=label, command=lambda i=i: self.select(i),
+                               font=("DejaVu Sans", 10, "bold"), takefocus=False,
+                               borderwidth=0, highlightthickness=0)
+            c.create_window((i+.5)*width/3, 31, width=width//3-12, height=36, window=button)
+            self.buttons.append(button)
+        self.grip = self.text(half, 78, "", 12)
+        c.create_line(half, 110, half, 479, fill="#35445D")
+        self.images, self.notes, self.details = [], [], []
+        for x, title, color in zip(self.x, ("Original", "Experimental"), (BLUE, MINT)):
+            self.text(x, 122, title, 16, color)
+            self.images.append(c.create_image(x, 286))
+            self.notes.append(self.text(x, 446, "", 12))
+            self.details.append(self.text(x, 472, "", 10, MUTED))
+        c.create_line(18, 496, width-18, 496, fill="#35445D")
+        self.summary = self.text(half, 525, "", 13)
+        self.help = c.create_text(half, 571, width=width-28, font=("DejaVu Sans", 11),
+                                  justify="center", fill=MUTED)
+        self.reset()
+
+    def text(self, x, y, text, size, color=TEXT):
+        return self.canvas.create_text(x, y, text=text, fill=color, font=("DejaVu Sans", size, "bold"))
+
+    def select(self, index):
+        if index == 2:
+            self.guesses = not self.guesses
+        else:
+            self.camera = bool(index)
+        for i, button in enumerate(self.buttons):
+            active = self.guesses if i == 2 else i == self.camera
+            button.configure(bg=(AMBER if i == 2 else MINT) if active else "#26354B",
+                             fg="#0B101B" if active else TEXT)
+        self.buttons[2].configure(text="Hide guesses" if self.guesses else "Show guesses")
+
+    def reset(self, waiting=False):
+        self.photos = [None, None]
+        self.keys = [None, None]
+        self.guesses = False
+        self.select(int(self.camera))
+        for button in self.buttons:
+            button.configure(state="normal" if waiting else "disabled", disabledforeground=button["fg"])
+        c = self.canvas
+        c.delete("waiting")
+        c.delete("centers")
+        c.itemconfigure(self.grip, text="Show two centers" if waiting else "Same camera · shared viewing angle",
+                        fill=TEXT)
+        for i, x in enumerate(self.x):
+            c.itemconfigure(self.images[i], image="")
+            c.itemconfigure(self.notes[i], text=("Move tracker", "Layout tracker")[i], fill=MUTED)
+            c.itemconfigure(self.details[i], text="")
+            c.create_text(x, 286, text="Finding grip" if waiting else "Waiting for scan", tags="waiting",
+                          font=("DejaVu Sans", 12), fill=MUTED)
+        c.itemconfigure(self.summary, text="Compare the two cubes", fill=TEXT)
+        c.itemconfigure(self.help, text="The original tracker names turns. The experiment checks sticker layouts "
+                                      "and can recover across missed turns.")
+
+    def update(self, original, experiment, ms, sample):
+        from PIL import ImageTk
+
+        c, view = self.canvas, experiment.view
+        current = view.seen == ms and not view.partial
+        c.itemconfigure(self.grip, text=grip_label(view, ms), fill=TEXT if current else AMBER)
+        if view.rotation is None:
+            return
+        c.delete("waiting")
+        basis = comparison_basis(view.rotation, self.camera)
+        search = experiment.search
+        left = original.estimate if self.guesses else original.state
+        right = search.states[0] if self.guesses else search.anchor
+        for i, state in enumerate((left, right)):
+            key = (basis.tobytes(), state.tobytes())
+            if key == self.keys[i]:
+                continue
+            self.keys[i] = key
+            if i and key == self.keys[0]:
+                self.photos[i] = self.photos[0]
+            else:
+                self.photos[i] = ImageTk.PhotoImage(render(sticker_map(state), basis, size=self.size))
+            c.itemconfigure(self.images[i], image=self.photos[i])
+
+        ready = sample["decision"] == "ready" and original.locked
+        first = ("Needs rescan" if sample["decision"] == "rescan" else
+                 "Finding grip" if not original.locked else
+                 "Checking" if not ready else "Tracking")
+        info = sample["comparison"]
+        second = {"lost": "View lost", "partial": "Partial view", "checking": "Checking",
+                  "consistent": "Visible colors fit"}[info["status"]]
+        if (info["status"] == "consistent" and not self.guesses and
+                experiment.last_update is not None and ms-experiment.last_update < 400):
+            second = "Layout updated"
+        for i, (label, clear) in enumerate(((first, ready), (second, info["status"] == "consistent"))):
+            c.itemconfigure(self.notes[i], text=label, fill=MINT if clear and current else AMBER)
+        c.itemconfigure(self.details[0], text=f"{len(original.moves)} turns logged")
+        c.itemconfigure(self.details[1], text=f"{info['changes']} provisional updates")
+        count = int(np.count_nonzero(left != right))
+        summary = f"{count} stickers differ" if count else "Both layouts match"
+        if self.guesses:
+            summary = "Guesses · " + summary
+        c.itemconfigure(self.summary, text=summary, fill=AMBER if self.guesses or count else TEXT)
+        c.delete("centers")
+        if self.guesses:
+            hint = "Guesses can change. They never count as turns."
+        elif not current:
+            hint = "Show two centers to compare the layouts in your current grip."
+        elif not view.centers():
+            hint = "Both cubes use the same angle. Compare their colors with yours."
+        else:
+            hint = ""
+            centers = view.centers()
+            for i, key in enumerate("UFR"):
+                x = (i+.5)*int(c["width"])/3
+                color = "#%02x%02x%02x" % COLORS[centers[key]]
+                c.create_oval(x-8, 552, x+8, 568, fill=color, outline="", tags="centers")
+                c.create_text(x, 585, text="Your "+LABELS[key].lower(), fill=TEXT,
+                              font=("DejaVu Sans", 10), tags="centers")
+        c.itemconfigure(self.help, text=hint)

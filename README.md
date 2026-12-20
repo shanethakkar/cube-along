@@ -66,6 +66,26 @@ After a scan, a small angled side can supplement one larger face if its sticker 
 
 **Stop camera** releases the device. Escape closes the window. The probe prints diagnostic counts and estimated moves to the terminal. The player-facing 3D coach is still ahead.
 
+### Compare two trackers live
+
+This opt-in check needs the face detector, Tk and both local checkpoints. Use the training environment and the `study` directory from [public activity training](#train-with-public-smart-cube-recordings) and [turn training](#independent-corners-and-continuous-recovery). The ordinary probe still runs without PyTorch.
+
+```bash
+"$py" -m unittest discover -s tests -p 'test_live.py'
+"$py" -m cubealong.probe --compare "$study/turns.pt" "$study/h8.pt"
+```
+
+For GPU inference, use an environment containing CUDA-enabled PyTorch and the packages in `requirements-gpu.txt` in place of the CPU ONNX runtime. Add `--cuda`. The probe loads both models before opening the window. **Start camera** begins a free rotation scan of a solved cube. Add `--scan` for a guided scan of a scrambled cube.
+
+Both trackers receive the same starting layout, camera frames, timestamps and calibrated grids. Follow the four prompts and use **Next step** even if a turn was missed. Neither tracker receives the requested move. Pause after the last pair of turns and compare the stickers with the physical cube before clicking **Finish and stop camera**.
+
+- **Original** shows the existing state estimator. Only this tracker writes to the turn history.
+- **Experimental** ranks legal layouts using recent camera motion and partial sticker patterns. Repeated measurements can support a provisional update or revise one. A single ambiguous view cannot confirm a layout. Add `--partial-only` to disable the extra searches during rapid turns.
+- Both cubes show the resulting layouts from the same angle. **Camera view** makes it easier to check visible stickers against the preview. When the grip is lost, both hold the last angle. Show two centers to resume.
+- **Show guesses** reveals each tracker's current best estimate. The difference count compares all 54 stickers, including hidden ones. Matching layouts can both be wrong. **Visible colors fit** applies only to stickers the camera could read.
+
+Recording stays off unless you click **Record** after calibration. The [silent local recording](#optional-local-recording) includes a separate `comparison` entry in the frame log with experimental status, provisional updates, revisions and the number of differences between the two supported layouts. Switching the display to guesses leaves this log unchanged.
+
 ### Experimental tracking across frames
 
 Try the same guided check with `--temporal`. The default remains available for comparison. This experiment uses the existing vision installation. It does not require a GPU, hand model or recording.
