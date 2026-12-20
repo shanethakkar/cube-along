@@ -1,4 +1,4 @@
-"""A local, opt-in webcam check with a solved cube or a guided scan. No video or audio is saved."""
+"""A local, opt-in webcam check with a solved cube or a guided scan. Recording is optional and silent."""
 
 import argparse
 from collections import Counter
@@ -11,6 +11,7 @@ from .calibration import GUIDE, NAMES, ORDER, GuidedScan
 from .faces import CENTERS, GridReader, project_grid
 from .geometry import COLORS, SOLVED, moved
 from .motion import Motion
+from .recording import Recording
 from .settled import SettledTracker
 from .scan import TOP, read_scan
 
@@ -19,6 +20,14 @@ TEXT = "#F3F6FA"
 MINT = "#64E4C5"
 AMBER = "#FFC174"
 MUTED = "#A8B6CA"
+
+
+STEPS = (
+    ("Natural grip", "Hold comfortably for five seconds. Press Space to continue."),
+    ("Rotate the cube", "Rotate the whole cube and return to your grip. Keep layers fixed. Press Space."),
+    ("Single turns", "Turn the top a quarter turn, pause, then undo. Repeat on the right. Press Space."),
+    ("Two turns", "Turn the top, then the right, a quarter turn each. Pause, then click Stop camera."),
+)
 
 
 def turn_label(move):
@@ -176,11 +185,14 @@ class Probe:
 
 
 class Window:
-    def __init__(self, root, reader, device, *, guided=False):
+    def __init__(self, root, reader, device, *, guided=False, baseline=False):
         import tkinter as tk
         self.root, self.reader, self.device = root, reader, device
         self.capture = self.timer = None
         self.guided = guided
+        self.baseline = baseline
+        self.phase = 0
+        self.recording = None
         self.automatic = True
         self.scan = self.palette = None
         root.title("CubeAlong  /  Webcam check")
@@ -210,16 +222,60 @@ class Window:
         self.latest = label("", 12, MUTED)
         self.action = tk.Button(side, command=self.accept, bg=MINT, fg=BG,
                                 font=("DejaVu Sans", 13, "bold"), pady=6)
-        self.button = tk.Button(side, command=self.toggle, text="Start camera",
-                                bg=MINT, fg=BG, font=("DejaVu Sans", 14, "bold"), pady=9)
-        self.button.pack(side="bottom", fill="x", pady=(12, 0))
-        tk.Label(side, text="Local only  •  No recording  •  Esc closes", bg=BG,
-                 fg=MUTED, font=("DejaVu Sans", 12)).pack(side="bottom")
+        controls = tk.Frame(side, bg=BG)
+        controls.pack(side="bottom", fill="x", pady=(12, 0))
+        style = dict(font=("DejaVu Sans", 12, "bold"), fg=BG, pady=9)
+        self.button = tk.Button(controls, command=self.toggle, text="Start camera", bg=MINT, **style)
+        self.button.pack(side="left", expand=True, fill="x")
+        self.record = tk.Button(controls, command=self.toggle_recording, text="Record",
+                                state="disabled", bg=TEXT, **style)
+        self.record.pack(side="left", expand=True, fill="x", padx=(8, 0))
+        self.privacy = tk.Label(side, text="Local only  •  No audio  •  Recording off", bg=BG,
+                                fg=MUTED, font=("DejaVu Sans", 12))
+        self.privacy.pack(side="bottom")
+        if self.baseline:
+            for widget in (root, self.button, self.record, self.action):
+                widget.bind("<space>", self.advance)
         root.bind("<Escape>", self.close)
         root.bind("c", self.accept)
         root.bind("a", self.auto_mode)
         self.video.bind("<Button-1>", self.retake)
         root.protocol("WM_DELETE_WINDOW", self.close)
+
+    def advance(self, event=None):
+        if self.capture is not None and self.scan is None and self.phase+1 < len(STEPS):
+            self.phase += 1
+            print("Step", self.phase+1, flush=True)
+        return "break"
+
+    def toggle_recording(self):
+        if self.recording is not None:
+            self.finish_recording()
+        elif self.capture is not None and self.scan is None:
+            try:
+                self.recording = Recording()
+            except OSError:
+                self.privacy.configure(text="Recording unavailable. Check FFmpeg and disk.", fg=AMBER)
+                return
+            self.record.configure(text="Stop recording", bg=AMBER)
+            self.privacy.configure(text="● Recording locally  •  No audio", fg=AMBER)
+            print("Recording started", flush=True)
+
+    def finish_recording(self, failed=False):
+        if self.recording is None:
+            return
+        recording, self.recording = self.recording, None
+        self.record.configure(text="Record", bg=TEXT)
+        try:
+            path = recording.close()
+        except OSError:
+            failed = True
+        if failed:
+            self.privacy.configure(text="Recording stopped. Check disk and FFmpeg.", fg=AMBER)
+            print("Recording incomplete", flush=True)
+        else:
+            self.privacy.configure(text="Saved locally in recordings/  •  No audio", fg=MINT)
+            print("Silent recording saved", path, recording.frames, "frames", flush=True)
 
     def retake(self, event):
         if self.scan is None or not 526 <= event.y < 590:
@@ -243,6 +299,8 @@ class Window:
             if self.scan.palette is None:
                 return
             self.probe = Probe(self.scan.scan)
+            self.record.configure(state="normal")
+            print("Turn check ready", flush=True)
             self.palette = self.scan.palette
             self.scan = None
             self.start = monotonic()
@@ -338,6 +396,8 @@ class Window:
         if self.capture is not None:
             self.stop()
             return
+        self.phase = 0
+        self.privacy.configure(text="Local only  •  No audio  •  Recording off", fg=MUTED)
         self.reader.reset_lighting()
         self.probe = Probe()
         self.start = monotonic()
@@ -350,6 +410,8 @@ class Window:
         self.capture.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
         self.capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         self.button.configure(text="Stop camera", bg=AMBER)
+        if not self.guided:
+            self.record.configure(state="normal")
         self.history.configure(text="—")
         self.latest.configure(text="")
         if self.guided:
@@ -379,6 +441,15 @@ class Window:
                 return
             faces = self.reader(image, palette=self.palette) if self.palette else self.reader(image)
             sample, title, hint = self.probe.step(ms, faces, image)
+            phase = self.phase+1 if self.baseline else None
+            if self.recording is not None:
+                try:
+                    self.recording.write(image, ms, sample, self.probe.moves, phase)
+                except OSError:
+                    self.finish_recording(failed=True)
+            if self.baseline and sample["decision"] != "rescan":
+                label, hint = STEPS[self.phase]
+                title = f"{phase}/4  {label}"
             self.photo = ImageTk.PhotoImage(preview(image, faces, sample.get("suspect", ())))
             self.video.itemconfigure(self.item, image=self.photo)
             clear = self.probe.locked and sample["decision"] == "ready"
@@ -411,6 +482,8 @@ class Window:
             print("Camera off.", dict(self.probe.counts), "Estimated", self.probe.moves, flush=True)
             print("Readable grids per frame", dict(self.probe.grids), "Views", dict(self.probe.views),
                   "Grip found", self.probe.locked, "First pause (ms)", self.probe.first_pause, flush=True)
+        self.finish_recording()
+        self.record.configure(state="disabled")
         self.palette = self.scan = self.probe = None
         self.action.pack_forget()
         self.video.delete("scan")
@@ -436,14 +509,16 @@ def main():
     parser.add_argument("--device", type=int, default=0)
     parser.add_argument("--cuda", action="store_true")
     parser.add_argument("--scan", action="store_true", help="Calibrate and read a solved or scrambled cube")
+    parser.add_argument("--baseline", action="store_true", help="Guide four manual test steps with Space")
     args = parser.parse_args()
     reader = GridReader(cuda=args.cuda)
-    window = Window(tk.Tk(), reader, args.device, guided=args.scan)
+    window = Window(tk.Tk(), reader, args.device, guided=args.scan, baseline=args.baseline)
     try:
         window.root.mainloop()
     finally:
         if window.capture is not None:
             window.capture.release()
+        window.finish_recording()
 
 
 if __name__ == "__main__":

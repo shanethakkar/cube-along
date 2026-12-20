@@ -49,7 +49,20 @@ If the first fit fails to attach a second face, the probe retries with a longer 
 
 **Possible** is a hint. It never changes the cube or adds a move to the history. An amber ring marks a reading that conflicts with the closest legal state. The conflict could be a color error, hidden sticker or missed move. Tilt the cube to show more of the changing row. The check combines compatible views over half a second. When possible it names two adjacent centers to show together. Rotate the whole cube to reveal them, keeping the layers fixed.
 
-**Stop camera** releases the device. Escape closes the window. Only capture progress, decision and visibility counts, grip status, first pause time and turn names go to the terminal. The probe has no video or audio recording, network upload or saved calibration. It tests visibility, turns and recovery. The player-facing 3D coach is still ahead.
+**Stop camera** releases the device. Escape closes the window. The probe prints diagnostic counts and estimated moves to the terminal. The player-facing 3D coach is still ahead.
+
+### Optional local recording
+
+Recording starts off each time. With FFmpeg and libx264 installed, click **Record** during the turn check to save a silent copy of the 432 × 768 center crop without overlays. In guided mode the button becomes available after **Check a turn**. **Stop recording** saves the clip and leaves the camera running. **Stop camera** or Escape also finishes the recording.
+
+Each recording gets a new private folder under `recordings/` in the project. The terminal prints its location. The folder contains `camera.mp4` and `frames.jsonl` with elapsed milliseconds, test step, visibility, decision and estimated move history for each frame. A clip may include faces or surroundings. The probe has no audio input or network upload, and recordings are ignored by Git. The six-face calibration stays in memory. Remove a clip's folder to delete both files.
+
+For a four-step baseline, run the following command. After scanning, use Space to advance through a natural grip, whole-cube rotation, individual turns and a pair of turns. The prompts do not influence recognition. Recording remains optional.
+
+```bash
+.venv/bin/python -m cubealong.probe --device 0 --scan --baseline
+.venv/bin/python -m unittest discover -s tests -p 'test_recording.py'
+```
 
 Run the camera-free checks after the setup above. See the [recording benchmarks](COMPARISON.md#motion-and-turn-history) for the single-turn, paired-turn and continuous replay commands, results and limitations.
 
