@@ -34,7 +34,7 @@ class Orientation:
     """Resolve the physical 3D axes and carry them across short partial views."""
 
     def __init__(self):
-        self.rotation = self.anchor = None
+        self.rotation = self.anchor = self.updated = None
 
     def register(self, ms, pose, fits, states, direct):
         if not len(fits):
@@ -59,6 +59,7 @@ class Orientation:
             continued = True
         if costs[choice] <= 1:
             self.rotation = rotations[choice]
+            self.updated = ms
             if direct:
                 self.anchor = ms
         return fits[choice], continued

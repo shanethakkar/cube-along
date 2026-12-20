@@ -11,6 +11,7 @@ from .bridge import GridMemory
 from .calibration import GUIDE, NAMES, ORDER, GuidedScan
 from .faces import CENTERS, GridReader, project_grid
 from .geometry import COLORS, SOLVED, moved
+from .model_view import CubeView, ModelPanel
 from .motion import Motion
 from .recording import Recording
 from .settled import SettledTracker
@@ -121,6 +122,7 @@ class Probe:
         self.tracker = TemporalTracker(scan) if temporal else SettledTracker(scan)
         self.motion = Motion()
         self.start = read_scan(scan) if scan is not None else SOLVED
+        self.model = CubeView(self.start)
         self.counts = Counter()
         self.views = Counter()
         self.grids = Counter()
@@ -153,6 +155,14 @@ class Probe:
             self.state = moved(self.state, move)
             self.covered = False
             self.last_ready = None
+        # Keep display smoothing and relative notation out of recognition.
+        if isinstance(self.tracker, TemporalTracker):
+            rotation, observed = self.tracker.grip.rotation, self.tracker.grip.updated
+        else:
+            rotation, observed = self.tracker.rotation, self.tracker.oriented_at
+        direct = (observed == ms and sample["faces"] >= 2 and not sample.get("pattern_grip")
+                  and not sample.get("projected") and not sample["conflicts"])
+        self.model.update(ms, rotation if direct else None, self.moves)
         # Keep the instruction legible through brief dropouts. The live
         # visibility label and amber indicator still reflect each frame.
         if sample["status"] == "lost":
@@ -206,8 +216,9 @@ class Window:
         self.video = tk.Canvas(root, width=342, height=608, bg="#161F30", highlightthickness=0)
         self.video.grid(row=0, column=0, padx=16, pady=16)
         self.item = self.video.create_image(0, 0, anchor="nw")
+        self.panel = ModelPanel(root)
         side = tk.Frame(root, width=408, height=608, bg=BG)
-        side.grid(row=0, column=1, padx=(6, 20))
+        side.grid(row=0, column=2, padx=(6, 20))
         side.pack_propagate(False)
 
         def label(text, size, color=TEXT, bold=False):
@@ -235,9 +246,9 @@ class Window:
         self.record = tk.Button(controls, command=self.toggle_recording, text="Record",
                                 state="disabled", bg=TEXT, **style)
         self.record.pack(side="left", expand=True, fill="x", padx=(8, 0))
-        self.privacy = tk.Label(side, text="Local only  •  No audio  •  Recording off", bg=BG,
-                                fg=MUTED, font=("DejaVu Sans", 12))
-        self.privacy.pack(side="bottom")
+        self.privacy = tk.Label(side, text="RECORDING OFF  ·  Local only", bg="#26354B",
+                                fg=TEXT, font=("DejaVu Sans", 11, "bold"), pady=5)
+        self.privacy.pack(side="bottom", fill="x")
         if self.baseline:
             for widget in (root, self.button, self.record, self.action):
                 widget.bind("<space>", self.advance)
@@ -273,7 +284,7 @@ class Window:
                 self.privacy.configure(text="Recording unavailable. Check FFmpeg and disk.", fg=AMBER)
                 return
             self.record.configure(text="Stop recording", bg=AMBER)
-            self.privacy.configure(text="● Recording locally  •  No audio", fg=AMBER)
+            self.privacy.configure(text="● RECORDING  ·  Local only  ·  Silent", bg="#792F40", fg=TEXT)
             print("Recording started", flush=True)
 
     def finish_recording(self, failed=False):
@@ -286,10 +297,10 @@ class Window:
         except OSError:
             failed = True
         if failed:
-            self.privacy.configure(text="Recording stopped. Check disk and FFmpeg.", fg=AMBER)
+            self.privacy.configure(text="Recording failed. Check disk and FFmpeg.", bg=BG, fg=AMBER)
             print("Recording incomplete", flush=True)
         else:
-            self.privacy.configure(text="Saved locally in recordings/  •  No audio", fg=MINT)
+            self.privacy.configure(text="Saved locally  ·  Recording off", bg="#173934", fg=MINT)
             print("Silent recording saved", path, recording.frames, "frames", flush=True)
 
     def retake(self, event):
@@ -314,13 +325,16 @@ class Window:
             if self.scan.palette is None:
                 return
             self.probe = Probe(self.scan.scan, temporal=self.temporal)
+            self.panel.reset(waiting=True)
             self.record.configure(state="normal")
+            self.privacy.configure(text="RECORDING OFF  ·  Click Record to save", fg=AMBER)
             print("Turn check ready", flush=True)
             self.palette = self.scan.palette
             self.scan = None
             self.start = monotonic()
             self.action.pack_forget()
-            self.caption.configure(text="ESTIMATED TURNS")
+            self.caption.configure(text="TURNS IN YOUR GRIP")
+            self.history.configure(text="—")
             self.latest.configure(text="")
             self.video.delete("scan")
             self.video.delete("outline")
@@ -414,7 +428,7 @@ class Window:
             self.stop()
             return
         self.phase = 0
-        self.privacy.configure(text="Local only  •  No audio  •  Recording off", fg=MUTED)
+        self.privacy.configure(text="RECORDING OFF  ·  Local only", bg="#26354B", fg=TEXT)
         self.reader.reset_lighting()
         self.probe = Probe(temporal=self.temporal)
         self.memory = GridMemory() if self.temporal else None
@@ -430,6 +444,8 @@ class Window:
         self.button.configure(text="Stop camera", bg=AMBER)
         if not self.guided:
             self.record.configure(state="normal")
+            self.panel.reset(waiting=True)
+            self.caption.configure(text="TURNS IN YOUR GRIP")
         self.history.configure(text="—")
         self.latest.configure(text="")
         if self.guided:
@@ -464,6 +480,7 @@ class Window:
             if self.memory is not None:
                 faces = self.memory.step(ms, image, faces, self.palette)
             sample, title, hint = self.probe.step(ms, faces, image)
+            self.panel.update(self.probe.model, ms, sample)
             phase = self.phase+1 if self.baseline else None
             if self.recording is not None:
                 try:
@@ -486,9 +503,10 @@ class Window:
                 view = f"{status} · {view}"
             self.stats.configure(fg=AMBER if self.baseline and not clear else MUTED,
                                  text=f"{view}\n{faces_seen} {noun}   /   {visible} stickers   /   {fps:.1f} fps")
-            self.history.configure(text="  ".join(self.probe.moves[-8:]) or "—")
-            if self.probe.moves:
-                self.latest.configure(text=turn_label(self.probe.moves[-1]))
+            history = self.probe.model.history
+            self.history.configure(text="  ".join(token for token, _ in history[-8:]) or "—")
+            if history:
+                self.latest.configure(text=history[-1][1])
             self.timer = self.root.after(1, self.tick)
         except Exception:
             self.stop("Preview stopped because tracking failed. Check the terminal.")
@@ -513,10 +531,13 @@ class Window:
         self.record.configure(state="disabled")
         self.palette = self.scan = self.probe = None
         self.memory = None
+        self.panel.reset()
         self.action.pack_forget()
         self.video.delete("scan")
         self.video.delete("outline")
-        self.caption.configure(text="ESTIMATED TURNS")
+        self.caption.configure(text="TURNS IN YOUR GRIP")
+        if self.privacy["text"].startswith("RECORDING OFF"):
+            self.privacy.configure(text="No recording saved", fg=MUTED)
         if self.guided:
             self.latest.configure(text="")
         self.video.itemconfigure(self.item, image="")
