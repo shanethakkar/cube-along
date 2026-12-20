@@ -26,8 +26,9 @@ def polygon(image, corners, color, scale=1):
             image[start:start + 3 * (right-left)] = bytes(color) * (right-left)
 
 
-def render(state, angles, move=None, fraction=0, *, scale=1, background=(26, 29, 38)):
-    right, up, eye = view(*angles)
+def render(state, angles, move=None, fraction=0, *, scale=1, background=(26, 29, 38),
+           basis=None):
+    right, up, eye = view(*angles) if basis is None else basis
     if move:
         applies, rotate = rotation(move, fraction)
     patches = []

@@ -29,6 +29,14 @@ class GridTests(unittest.TestCase):
         self.assertIsNone(read_face(patch, dest[::-1]))
         self.assertIsNone(read_face(np.zeros_like(patch), dest))
 
+    def test_cool_light_and_glare(self):
+        hsv = np.full((150, 150, 3), (42, 156, 230), np.uint8)
+        hsv[50:100, 50:100] = (0, 0, 255)
+        hsv[100:, :50] = (80, 255, 200)
+        image = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
+        corners = np.float32([[0, 0], [150, 0], [150, 150], [0, 150]])
+        self.assertEqual(read_face(image, corners, cool=True).stickers, "DDDD?DFDD")
+
     def test_cube_rotations_are_proper_permutations(self):
         self.assertEqual(len(set(map(tuple, SLOTS))), 24)
         for grip, slots in zip(ROTATIONS, SLOTS):

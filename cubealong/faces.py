@@ -28,7 +28,7 @@ def project_grid(corners, points):
     return cv2.perspectiveTransform(np.float32(points).reshape(1, -1, 2), matrix)[0]
 
 
-def read_face(image, corners, confidence=1.0):
+def read_face(image, corners, confidence=1.0, *, cool=False):
     """Vote inside the central half of each sticker. Reject split or weak votes."""
     corners = np.ascontiguousarray(corners, np.float32)
     hull = cv2.convexHull(corners)
@@ -42,6 +42,15 @@ def read_face(image, corners, confidence=1.0):
     labels = np.zeros((72, 72), np.uint8)
     for code, lo, hi in (*RANGES, (6, (0, 0, 158), (179, 52, 255))):
         labels[cv2.inRange(hsv, lo, hi) != 0] = code
+    if cool:
+        # Auto white balance can shift lemon yellow toward lime. Reserve a gap
+        # before green and allow cyan-tinted, low-saturation whites inside cells.
+        labels[cv2.inRange(hsv, (40, 0, 0), (53, 255, 255)) > 0] = 0
+        labels[cv2.inRange(hsv, (40, 85, 100), (52, 255, 255)) > 0] = 3
+        labels[cv2.inRange(hsv, (6, 161, 125), (17, 255, 255)) > 0] = 2
+        labels[cv2.inRange(hsv, (62, 0, 165), (133, 78, 255)) > 0] = 6
+        # Clipped highlights lose hue. An apparent white center can flip the grip.
+        labels[cv2.inRange(hsv, (0, 0, 244), (179, 80, 255)) > 0] = 0
     cells = labels.reshape(3, 24, 3, 24).transpose(0, 2, 1, 3)[:, :, 6:18, 6:18]
     # Count all colors in all nine cells with one histogram.
     counts = np.bincount((cells.reshape(9, -1) + 7*np.arange(9)[:, None]).ravel(),
@@ -92,8 +101,9 @@ def read_grids(image, detections):
     return sorted(faces, key=lambda f: f.confidence * cv2.contourArea(f.corners), reverse=True)
 
 
-def extract(video, output, stride=4, mirrored=False):
+def extract(video, output, stride=4, mirrored=False, *, cool=False):
     """Save only pixel measurements at a fixed frame stride, independent of puzzle state."""
+    import hashlib
     import json
     from .review import letterbox
 
@@ -107,6 +117,10 @@ def extract(video, output, stride=4, mirrored=False):
     detect = Detector()
     output.parent.mkdir(parents=True, exist_ok=True)
     header = {"frames": total, "fps": fps, "stride": stride, "mirrored": mirrored}
+    if cool:
+        header["profile"] = "cool"
+    with video.open("rb") as source:
+        header["sha256"] = hashlib.file_digest(source, "sha256").hexdigest()
     try:
         with output.open("x") as stream:
             stream.write(json.dumps(header) + "\n")
@@ -120,6 +134,8 @@ def extract(video, output, stride=4, mirrored=False):
                     raise ValueError(f"Decode failed at frame {i}")
                 image = letterbox(cv2.flip(frame, 1) if mirrored else frame)
                 faces = read_grids(image, detect(image))
+                if cool:
+                    faces = resample(image, faces)
                 row = {"frame": i, "faces": [
                     {"confidence": f.confidence, "corners": f.corners.tolist(),
                      "stickers": f.stickers} for f in faces]}
@@ -128,3 +144,9 @@ def extract(video, output, stride=4, mirrored=False):
                     print(f"Reading grids at frame {i} / {total}", flush=True)
     finally:
         capture.release()
+
+
+def resample(image, faces):
+    """Recheck the same candidate cells with the optional cool-light profile."""
+    return [face for f in faces
+            if (face := read_face(image, f.corners, f.confidence, cool=True)) is not None]

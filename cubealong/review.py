@@ -148,25 +148,18 @@ def letterbox(bgr):
     return cv2.copyMakeBorder(resized, top, 768-y-top, left, 432-x-left, cv2.BORDER_CONSTANT)
 
 
-def export(video, output, reference=None, credit=False):
-    if not video.is_file():
-        raise ValueError("Supply a local recording")
-    report = output.with_suffix(".json")
-    if output.suffix.lower() != ".mp4" or output.exists() or report.exists():
-        raise ValueError("Choose a new .mp4 name with no existing .json report")
-    output.parent.mkdir(exist_ok=True, parents=True)
-    dashboard = Dashboard(reference, credit)
+def encode(video, output, paint, stride=None):
+    """Sample a constant-rate video and encode RGB dashboard images without audio."""
     cap = cv2.VideoCapture(str(video.resolve()))
     total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     fps = cap.get(cv2.CAP_PROP_FPS)
     if not cap.isOpened() or not total or fps <= 0:
         raise ValueError("Expected video with a known frame count and rate")
-    stride = max(1, round(fps / 30))
+    stride = stride or max(1, round(fps / 30))
     cmd = ["ffmpeg", "-v", "error", "-nostdin", "-n", "-f", "rawvideo", "-pix_fmt", "rgb24",
            "-s", f"{WIDTH}x{HEIGHT}", "-r", str(fps / stride), "-i", "pipe:0",
            "-c:v", "libx264", "-threads", "4", "-crf", "19", "-preset", "veryfast",
            "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(output)]
-    samples = []
     try:
         with subprocess.Popen(cmd, stdin=subprocess.PIPE) as encoder:
             with encoder.stdin as pipe:
@@ -178,14 +171,31 @@ def export(video, output, reference=None, credit=False):
                     ok, bgr = cap.retrieve()
                     if not ok:
                         raise ValueError(f"Cannot read frame {index}")
-                    frame = letterbox(bgr)
-                    obs = observe(frame)
-                    samples.append({"frame": index, "box": obs.box, "pixels": obs.areas()})
-                    pipe.write(dashboard.paint(frame, obs, index, total, fps).tobytes())
+                    pipe.write(paint(bgr, index, total, fps).tobytes())
             if encoder.wait():
                 raise ValueError("FFmpeg encode failed")
     finally:
         cap.release()
+    return total, fps
+
+
+def export(video, output, reference=None, credit=False):
+    if not video.is_file():
+        raise ValueError("Supply a local recording")
+    report = output.with_suffix(".json")
+    if output.suffix.lower() != ".mp4" or output.exists() or report.exists():
+        raise ValueError("Choose a new .mp4 name with no existing .json report")
+    output.parent.mkdir(exist_ok=True, parents=True)
+    dashboard = Dashboard(reference, credit)
+    samples = []
+
+    def paint(bgr, index, total, fps):
+        frame = letterbox(bgr)
+        obs = observe(frame)
+        samples.append({"frame": index, "box": obs.box, "pixels": obs.areas()})
+        return dashboard.paint(frame, obs, index, total, fps)
+
+    total, fps = encode(video, output, paint)
     summary = {"source_frames": total, "source_fps": fps, "sampled": len(samples),
                "with_cluster": sum(row["box"] is not None for row in samples)}
     report.write_text(json.dumps({**summary, "samples": samples}) + "\n")
