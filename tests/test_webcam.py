@@ -45,6 +45,30 @@ def view(state, rotation):
 
 
 class CalibrationTests(unittest.TestCase):
+    def test_dark_logo_and_glare_do_not_supply_the_center_color(self):
+        scan = GuidedScan()
+        start = grids(START)
+        for k, face in enumerate(ORDER):
+            frame = image(start[face])
+            if face == "U":
+                white = frame.copy()
+                white[364:404, 196:236] = (20, 12, 15)
+                frame = white
+            if face == "R":
+                red = frame.copy()
+                red[364:404, 196:236] = 255
+                frame = red
+            for i in range(9):
+                scan.auto(k*1000+i*45, frame, [(.9, GUIDE)])
+        self.assertEqual(scan.scan, start)
+        self.assertEqual(read_face(white, GUIDE, palette=scan.palette).stickers, start["U"])
+        self.assertEqual(read_face(red, GUIDE, palette=scan.palette).stickers, start["R"])
+        scan.select("U")
+        for i in range(9):
+            scan.auto(i*45, red, [(.9, GUIDE)])
+        self.assertEqual(scan.face, "U")
+        self.assertIsNone(scan.palette)
+
     def test_auto_scan_uses_sticker_edges_without_pose_model(self):
         scan = GuidedScan()
         start = grids(START)
@@ -152,7 +176,8 @@ class CalibrationTests(unittest.TestCase):
         window.accept()
         self.assertFalse(window.automatic)
         window.elapsed = lambda: 425
-        for f in ORDER:
+        self.assertEqual(window.scan.face, "U")
+        for f in "UFRBLD":
             window.scan.recent.clear()
             for i in range(9):
                 window.scan.observe(i*50, image(f*9))

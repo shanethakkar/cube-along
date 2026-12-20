@@ -14,12 +14,21 @@ ORDER = "FRBLUD"
 GUIDE = SQUARE * 80 + np.float32([96, 264])
 
 
-def patches(image, corners):
-    """Measure the central half of every sticker in a rectified grid."""
+def patches(image, corners, *, scanning=False):
+    """Sample sticker interiors, avoiding a possible logo on the fixed center."""
     matrix = cv2.getPerspectiveTransform(np.float32(corners), SQUARE*24)
     crop = cv2.warpPerspective(image, matrix, (72, 72))
-    cells = crop.reshape(3, 24, 3, 24, 3).transpose(0, 2, 1, 3, 4)
-    return cells[:, :, 6:18, 6:18].reshape(9, 144, 3)
+    cells = crop.reshape(3, 24, 3, 24, 3).transpose(0, 2, 1, 3, 4).reshape(9, 24, 24, 3)
+    # Four strips around the middle of the cap. Sample all four equally
+    # and stay inside the plastic so neighboring stickers do not vote.
+    inset = 8 if scanning else 6
+    inside = slice(inset, 24-inset)
+    samples = cells[:, inside, inside].reshape(9, -1, 3).copy()
+    cap = cells[4]
+    depth = 2 if scanning else 3
+    samples[4] = np.concatenate([np.rot90(cap, k)[3:3+depth, inside].reshape(-1, 3)
+                                 for k in range(4)])
+    return samples
 
 
 def features(bgr):
@@ -140,9 +149,7 @@ class GuidedScan:
         self.blocked = []
 
     def observe(self, ms, image, corners=GUIDE):
-        cells = patches(image, corners).reshape(9, 12, 12, 3)
-        # Small central patches leave room for imperfect outlines and gaps.
-        cells = cells[:, 2:10, 2:10].reshape(9, -1, 3)
+        cells = patches(image, corners, scanning=True)
         colors = np.median(cells, axis=1)
         spread = np.max(np.abs(cells-colors[:, None, :]), axis=-1)
         clean = (spread < 32).mean(axis=1) >= .65
@@ -165,7 +172,7 @@ class GuidedScan:
         stable &= np.array([row[2] for row in frames])
         if not check_center(self.face, colors[4]):
             self.blocked = [4]
-            raise ValueError(f"Check the {NAMES[self.face]} center and reduce glare.")
+            raise ValueError(f"Show the {NAMES[self.face]} center. Keep its rim visible and try a small tilt.")
         self.blocked = np.flatnonzero(stable.mean(axis=0) < .65).tolist()
         if self.blocked:
             raise ValueError("Clear the amber dots. Try a slight tilt to avoid reflections.")

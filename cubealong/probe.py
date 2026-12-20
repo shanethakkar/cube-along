@@ -317,6 +317,8 @@ class Window:
         if self.guided:
             self.automatic = True
             self.scan = GuidedScan()
+            # Check logo and white-balance issues before the other five sides.
+            self.scan.select("U")
             self.action.pack(fill="x", pady=(4, 6))
             self.show_scan()
         self.tick()
@@ -365,6 +367,9 @@ class Window:
         if self.capture is not None:
             self.capture.release()
             self.capture = None
+            if self.guided:
+                completed = len(self.scan.readings) if self.scan is not None else 6
+                print("Faces captured", completed, "Started turn check", self.scan is None, flush=True)
             print("Camera off.", dict(self.probe.counts), "Estimated", self.probe.moves, flush=True)
             print("Readable grids per frame", dict(self.probe.grids), "Views", dict(self.probe.views),
                   "Grip found", self.probe.locked, "First pause (ms)", self.probe.first_pause, flush=True)

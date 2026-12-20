@@ -30,20 +30,20 @@ After installing tracking dependencies and downloading the face model, run the p
 
 The camera stays off until you click **Start camera**. The preview uses the center of the image without mirroring. Use an ordinary 3×3 with the [standard center colors](#starting-from-a-six-face-scan). Start solved or scrambled.
 
-1. Point the requested center toward the camera with the indicated neighbor on top. Rotate the whole cube without twisting a layer. Keep the face upright and visible. The outline follows the face and captures it automatically after a short steady view. Amber dots point to unclear readings.
+1. Start with white toward the camera and blue on top. For each prompt, show the requested center with the indicated neighbor above it. Rotate the whole cube without twisting a layer. Keep the face upright and visible. The outline follows the face and captures it automatically after a short steady view. Amber dots point to unclear readings.
 2. Repeat for all six sides. Compare the six small grids with your cube. Click a grid to retake just that face. The app requires a physically possible state. A legal scan can still be wrong.
 3. Click **Check a turn**. Tilt the cube so two or three faces and their centers are visible. Wait for **Grip found**. Turn one face a quarter turn, wait for the estimate, then undo it. After returning to the starting state, cover the cube for one second and reveal it without turning a layer.
 4. Compare the dots and turns with what you did. Hollow dots mean unreadable stickers. If the view disagrees, show another side and hold still. Restart the scan if the state stays unclear.
 
 If the outline never appears, click **Use fixed guide**. Line up a sticker under each dot and press **C** to capture the face. Press **A** to restore automatic capture.
 
-Omit `--scan` for a quicker check that assumes a solved cube and uses preset lighting profiles. The guided scan measures all six center colors for the current session. See the [webcam experiments](COMPARISON.md#slow-webcam-turns) for results and limitations.
+Omit `--scan` for a quicker check that assumes a solved cube and uses preset lighting profiles. The guided scan measures all six center colors for the current session. It samples four strips around each center to avoid logos, both during scanning and when checking turns. A large logo or glare across the rim may still interfere. See the [webcam experiments](COMPARISON.md#slow-webcam-turns) for results and limitations.
 
 Each estimated turn uses a fixed center color from the scan table below. For example, `L` refers to orange even if you held orange on top. Read clockwise and counterclockwise looking directly at that face. **Check mismatch** means the estimated sequence differs from a quarter turn and its undo. The tracker can misread the face or miss a turn. It does not use the instructions as evidence.
 
 The webcam check assumes one outer-layer turn at a time between steady views. It needs two adjacent centers and at least ten visible stickers. Several moves under cover can produce misleading results. If the first fit fails to attach a second face, the probe retries with a longer focal length for the cropped image. Brief uncertain views can keep the last instruction on screen for 250 ms. Amber and the visibility label indicate the current uncertainty.
 
-**Stop camera** releases the device. Escape closes the window. Only decision and visibility counts, grip status, first pause time and turn names go to the terminal. The probe has no video or audio recording, network upload or saved calibration. It tests visibility, turns and recovery. The player-facing 3D coach is still ahead.
+**Stop camera** releases the device. Escape closes the window. Only capture progress, decision and visibility counts, grip status, first pause time and turn names go to the terminal. The probe has no video or audio recording, network upload or saved calibration. It tests visibility, turns and recovery. The player-facing 3D coach is still ahead.
 
 ## Reconstruct a solve from a recording
 
