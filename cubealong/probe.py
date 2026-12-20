@@ -256,7 +256,7 @@ class Probe:
 
 class Window:
     def __init__(self, root, reader, device, *, guided=False, rotate=False, baseline=False,
-                 temporal=False, estimate=False):
+                 temporal=False, estimate=False, predict=False):
         import tkinter as tk
         self.root, self.reader, self.device = root, reader, device
         self.capture = self.timer = None
@@ -264,6 +264,7 @@ class Window:
         self.rotate = rotate
         self.baseline = baseline
         self.estimate = estimate
+        self.predict = predict
         self.temporal = temporal or estimate
         self.phase = 0
         self.recording = None
@@ -561,7 +562,8 @@ class Window:
         self.privacy.configure(text="RECORDING OFF  ·  Local only", bg="#26354B", fg=TEXT)
         self.reader.reset_lighting()
         self.probe = Probe(temporal=self.temporal, estimate=self.estimate)
-        self.memory = CubeMemory() if self.estimate else GridMemory() if self.temporal else None
+        self.memory = (CubeMemory(predict=self.predict) if self.estimate else
+                       GridMemory() if self.temporal else None)
         self.start = monotonic()
         self.capture = cv2.VideoCapture(self.device)
         if not self.capture.isOpened():
@@ -607,6 +609,8 @@ class Window:
                 if self.memory is not None:
                     faces = self.memory.step(ms, image, faces, self.palette)
             sample, title, hint = self.probe.step(ms, faces, image)
+            if self.predict:
+                sample["pose_forecast"] = self.memory.recovered_side is not None
             self.panel.update(self.probe.model, ms, sample)
             phase = self.phase+1 if self.baseline else None
             if self.recording is not None:
@@ -700,12 +704,15 @@ def main():
     parser.add_argument("--baseline", action="store_true", help="Guide four manual test steps with Next step or Space")
     parser.add_argument("--temporal", action="store_true", help="Try the experimental tracker with a guided scan")
     parser.add_argument("--estimate", action="store_true", help="Recover layouts independently of turn history")
+    parser.add_argument("--predict", action="store_true", help="Try short 3D forecasts after seam tracking fails")
     args = parser.parse_args()
+    if args.predict and not args.estimate:
+        parser.error("--predict requires --estimate")
     if (args.temporal or args.estimate) and not (args.scan or args.rotate):
         parser.error("--temporal and --estimate need --scan or --rotate for calibrated color votes")
     reader = GridReader(cuda=args.cuda)
     window = Window(tk.Tk(), reader, args.device, guided=args.scan, rotate=args.rotate, baseline=args.baseline,
-                    temporal=args.temporal, estimate=args.estimate)
+                    temporal=args.temporal, estimate=args.estimate, predict=args.predict)
     try:
         window.root.mainloop()
     finally:

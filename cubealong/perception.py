@@ -77,6 +77,7 @@ class LearnedReader:
         self.model.load_state_dict(saved["model"])
         self.model.to(device).eval()
         self.device = device
+        self.ancestors = [range(start, start+size) for start, size in saved.get("sources", [])]
         self.training = range(saved["seed"], saved["seed"]+saved["scenes"])
 
     @torch.inference_mode()
@@ -133,3 +134,37 @@ def supplement(faces, prob, shape):
             labels[i] = name
         out.append(replace(face, stickers="".join(labels), votes=votes))
     return out
+
+
+def neighbor(image, faces, grids, prob, palette):
+    """Add one independently detected plane only when color and geometry agree."""
+    from .faces import read_face
+    from .pose import adjacent, fit_pose
+    from .refine import FOCAL_SCALE
+    from .settled import center_fits
+    from .visibility import screen
+
+    if len(faces) != 1 or faces[0].projected or faces[0].stickers[4] == "?":
+        return faces
+    candidates = []
+    for score, corners in grids:
+        if score < .65 or adjacent(faces[0].corners, corners) is None:
+            continue
+        face = read_face(image, corners, score, palette=palette)
+        if face is None:
+            continue
+        side = screen(image, [face])[0]
+        if side.stickers[4] == "?" or side.stickers.count("?") > 4:
+            continue
+        pose = fit_pose(faces+[side], image.shape, FOCAL_SCALE*max(image.shape[:2]))
+        if pose is None or len(center_fits(pose)) != 1:
+            continue
+        # Check the calibrated labels against the independent color head.
+        # Do not assign any new colors from the network itself.
+        xy = side.project(CENTERS).reshape(9, 1, 2)
+        scores = sample_colors(prob, image.shape, xy)[:, 0]
+        agree = [name != "?" and scores[i, FACES.index(name)] > .75
+                 for i, name in enumerate(side.stickers)]
+        if agree[4] and sum(agree) >= 5:
+            candidates.append(side)
+    return faces+candidates if len(candidates) == 1 else faces

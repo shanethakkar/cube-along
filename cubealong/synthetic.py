@@ -96,11 +96,15 @@ def draw_cube(rng, image, ids, center, side, move, degrees):
         for m in rng.integers(len(PERMS), size=rng.integers(1, 26)):
             colors = colors[PERMS[m]]
     palette = PALETTES[rng.integers(3)] + rng.normal(0, 9, (6, 3))
+    # Bright yellow can lose saturation in a cool webcam exposure.
+    if rng.random() < .55:
+        palette[FACES.index("D")-1] = [rng.uniform(63, 145), 233, 245]
     light = rng.normal(size=3)
     shade = rng.uniform(.62, 1.) + .35 * normals @ (light/np.linalg.norm(light))
     paint = palette[colors-1]*shade[:, None] + rng.normal(0, 5, (54, 1))
     # Bevels, dark seams and a variable inset distinguish stickered and bare plastic.
-    inset = rng.uniform(.405, .495)
+    stickerless = rng.random() < .55
+    inset = rng.uniform(.465, .50) if stickerless else rng.uniform(.405, .47)
     bevel = rng.uniform(.04, .26)
     a = np.array([-1, -1+bevel, 1-bevel, 1, 1, 1-bevel, -1+bevel, -1])
     b = np.roll(a, -2)
@@ -115,7 +119,8 @@ def draw_cube(rng, image, ids, center, side, move, degrees):
     stickers = np.int32(np.rint(pixels(patch)))
     plastic = int(rng.integers(5, 55))
     for i in order:
-        cv2.fillConvexPoly(image, cells[i], (plastic,)*3)
+        seam = (paint[i]*.64).tolist() if stickerless else (plastic,)*3
+        cv2.fillConvexPoly(image, cells[i], seam)
         cv2.fillConvexPoly(ids, cells[i], 0)
         cv2.fillConvexPoly(image, stickers[i], paint[i].tolist())
         cv2.fillConvexPoly(ids, stickers[i], int(i)+1)
@@ -155,6 +160,17 @@ def render(seed):
                 for depth, tone in ((1., .52), (.94, .86), (.7, 1.), (.38, 1.10)):
                     cv2.line(image, a, b, (skin*tone).tolist(), max(1, int(depth*thickness)))
                 cv2.line(ids, a, b, 0, thickness)
+                # Nail highlights and a crease between the two segments.
+                length = np.linalg.norm(wrist-tip)
+                if length > 1 and rng.random() < .65:
+                    direction = (wrist-tip)/length
+                    angle = np.degrees(np.arctan2(*direction[::-1]))
+                    nail = tuple(np.int32(tip+direction*thickness*.19))
+                    cv2.ellipse(image, nail, (int(thickness*.38), int(thickness*.26)),
+                                angle, 0, 360, (skin*1.12+10).tolist(), -1)
+                    joint = tuple(np.int32(tip+(wrist-tip)*.52))
+                    cv2.ellipse(image, joint, (2, int(thickness*.35)), angle,
+                                75, 285, (skin*.61).tolist(), 1)
     for _ in range(rng.integers(4)):
         sign = rng.choice([-1, 1])
         end = center + side*np.array([sign*rng.uniform(-.12, .68), rng.uniform(-.64, .68)])
@@ -184,6 +200,13 @@ def render(seed):
         spot = np.zeros_like(ids)
         cv2.circle(spot, p, int(side*.13), 135, -1)
         image = cv2.add(image, cv2.cvtColor(cv2.GaussianBlur(spot, (19, 19), 5), cv2.COLOR_GRAY2BGR))
+    if rng.random() < .45:
+        # A broad shadow across just one edge, independent of sticker color.
+        shadow = np.zeros_like(ids)
+        cv2.ellipse(shadow, tuple(np.int32(center+rng.normal(0, side*.4, 2))),
+                    (int(side*.42), int(side*.92)), rng.uniform(0, 180), 0, 360, 110, -1)
+        falloff = cv2.GaussianBlur(shadow, (25, 25), 6)
+        image = np.uint8(image*(1-falloff[..., None]/255))
     # Coarse directional illumination plus finer background textures.
     field = texture(rng, 3, .21) + texture(rng, 8, .09)
     # Keep the fine texture distribution independent of the target mask.

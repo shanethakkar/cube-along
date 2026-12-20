@@ -11,7 +11,10 @@ import numpy as np
 from check_stream import score_updates
 from cubealong.estimation import StateTracker, sticker_map
 from cubealong.geometry import SOLVED, moved
+from cubealong.paths import PathEvidence
 from cubealong.probe import Probe
+from cubealong.settled import observation
+from cubealong.tracking import initial_state
 from test_intelligence import START, faces
 from test_scan import grids
 
@@ -39,6 +42,42 @@ class StreamTests(unittest.TestCase):
                 probe.step(i*33, faces(end))
             self.assertEqual(probe.moves, ["U", "R'", "F", "F'"])
             self.assertEqual(probe.model.state, end)
+
+    def test_direct_intermediates_disambiguate_order_after_dropouts(self):
+        for path in (["L", "R"], ["R", "L"], ["F", "U", "R'"]):
+            for direct in (True, False):
+                state = START
+                tracker = StateTracker(grids(state))
+                views = [faces(state)]*6
+                for move in path:
+                    state = moved(state, move)
+                    pair = faces(state)
+                    if not direct:
+                        for face in pair:
+                            face.projected = True
+                    views += [pair]*2 + [[]]*3
+                restored = 0
+                for i, view in enumerate(views+[faces(state)]*9):
+                    sample = tracker.step(i*40, view)
+                    restored += int(sample.get("path_recovered", False))
+                self.assertEqual(sticker_map(tracker.state), state)
+                self.assertEqual(tracker.moves, path if direct else [])
+                self.assertEqual(restored, int(direct))
+                self.assertEqual(sample["history_gap"], not direct)
+
+    def test_repeated_two_turn_evidence_vetoes_one_fleeting_single(self):
+        start = initial_state([], None)
+        single = initial_state(["F'"])
+        pair = moved(moved(SOLVED, "U2"), "F'")
+        evidence = PathEvidence()
+        for ms, state in enumerate([pair]*3 + [moved(SOLVED, "F'")]*2):
+            _, pose, fits = observation(faces(state))
+            evidence.observe(ms*40, pose, fits, start)
+            if ms == 3:
+                self.assertTrue(evidence.conflicts(start, single))
+        self.assertFalse(evidence.conflicts(start, single))
+        evidence.observe(900, None, [], start)
+        self.assertFalse(evidence.conflicts(start, single))
 
     def test_no_claim_about_order_for_a_hidden_opposite_pair(self):
         target = moved(moved(START, "R"), "L")

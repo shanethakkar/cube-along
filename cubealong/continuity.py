@@ -6,10 +6,10 @@ import cv2
 import numpy as np
 
 from .bridge import GridMemory
-from .faces import read_face
+from .faces import project_grid, read_face
 from .geometry import NORMALS
-from .pose import CENTER, SLOTS, camera_matrix, fit_pose
-from .refine import FOCAL_SCALE
+from .pose import CENTER, POINTS, ROTATIONS, SLOTS, camera_matrix, fit_pose
+from .refine import FOCAL_SCALE, far_edge
 from .scan import face_points
 from .settled import center_fits
 from .visibility import screen
@@ -34,10 +34,13 @@ def project(points, rotation, translation, camera):
 class CubeMemory(GridMemory):
     """Only a fresh two-center detection can establish or renew a 3D anchor."""
 
-    def __init__(self):
+    def __init__(self, *, predict=False):
         super().__init__()
         self.last_direct = None
         self.guides = []
+        self.predict = predict
+        self.positions = None
+        self.previous = None
 
     def start(self, ms, gray, faces, camera):
         pose = fit_pose(faces, gray.shape, camera[0, 0])
@@ -48,6 +51,8 @@ class CubeMemory(GridMemory):
             return False
         # The centers are fixed, so the inferred mapping is valid for
         # scrambled cubes too. Never carry the variable sticker colors.
+        self.basis = ROTATIONS[fits[0]]
+        self.observed = {face.stickers[4] for face in pose.faces}
         self.names = [CENTER_NAMES[slot] for slot in SLOTS[fits[0], CENTER]]
         self.last_direct = self.seen = ms
         self.gray = gray
@@ -108,7 +113,98 @@ class CubeMemory(GridMemory):
         self.seen, self.gray = ms, gray
         return True
 
+    def recover(self, ms, gray, camera, faces, image, palette):
+        """Use a short pose forecast to orient a single freshly detected face."""
+        if (self.previous is None or self.last_direct is None or len(faces) != 1
+                or not 0 < ms-self.seen <= 140 or ms-self.last_direct > 450
+                or gray.shape != self.gray.shape):
+            return False
+        face = faces[0]
+        name = face.stickers[4]
+        if name == "?" or face.stickers.count("?") > 4 or face.confidence < .7:
+            return False
+        index = self.names.index(name)
+        if not self.visible()[index]:
+            return False
+        stamp, old_rotation, old_t = self.previous
+        # Work in fixed-center coordinates even when the detector switched
+        # its primary face. Limit extrapolation to one frame of prior motion.
+        fraction = min(1., (ms-self.seen)/(self.seen-stamp))
+        delta = cv2.Rodrigues(self.rotation @ self.basis.T @ old_rotation.T)[0]
+        if np.linalg.norm(delta) > .3:
+            return False
+        guess = cv2.Rodrigues(delta*fraction)[0] @ self.rotation
+        offset = self.translation + fraction*(self.translation-old_t)
+        if offset[2] < 3:
+            return False
+        template = CORNERS[index]
+        predicted = project(template, guess, offset, camera)
+        options = np.stack([np.roll(face.corners, i, 0) for i in range(4)])
+        errors = np.linalg.norm(options-predicted, axis=2).max(axis=1)
+        width = np.sqrt(cv2.contourArea(face.corners))
+        if errors.min() > .36*width:
+            return False
+        xy = options[errors.argmin()].astype(float)
+        # Anchor depth to the measured scale. Use in-plane roll to
+        # update the forecast without letting a noisy square flip its tilt.
+        a, b = predicted-predicted.mean(0), xy-xy.mean(0)
+        u, _, v = np.linalg.svd(b.T @ a)
+        roll = u @ v
+        scale = np.sum((a @ roll.T)*b)/np.sum(a*a)
+        if (not .87 < scale < 1.15 or np.linalg.det(roll) < 0
+                or np.linalg.norm(scale*a @ roll.T-b, axis=1).max() > .085*width):
+            return False
+        rot = guess.copy()
+        rot[:2] = roll @ rot[:2]
+        center = template.mean(0)
+        xyz = guess @ center + offset
+        ray = np.linalg.solve(camera, np.r_[project_grid(xy, [(1.5, 1.5)])[0], 1.])
+        t = ray*xyz[2]/scale-rot @ center
+        if t[2] < 3 or np.trace(rot @ self.rotation.T) < 2.86:
+            return False
+        # Bound the unobserved side against the motion forecast. A single
+        # near-frontal square often allows two very different depths.
+        forecast = project(CORNERS, guess, offset, camera)
+        shift = (xy-predicted).mean(axis=0)
+        # The primary plane can flip in depth. Require a matching center
+        # and a physical boundary on a second side before accepting it.
+        for i in np.flatnonzero((NORMAL @ rot.T) @ -t > 1.5):
+            if i == index or self.names[i] not in self.observed:
+                continue
+            side = project(CORNERS[i], rot, t, camera)
+            if np.linalg.norm(side-forecast[i]-shift, axis=1).max() > .14*width:
+                continue
+            if np.any(side < 0) or np.any(side >= image.shape[1::-1]):
+                continue
+            shared = np.linalg.norm(side[:, None]-xy, axis=2).min(axis=1)
+            edge = int((shared+np.roll(shared, -1)).argmin())
+            if not far_edge(image, np.roll(side, -edge, axis=0)):
+                continue
+            measured = read_face(image, side, palette=palette)
+            if measured and measured.stickers[4] == self.names[i] and measured.stickers.count("?") <= 4:
+                self.recovered_side = self.names[i]
+                self.rotation, self.translation, self.gray, self.seen = rot, t, gray, ms
+                return True
+        return False
+
     def step(self, ms, image, faces, palette):
+        if self.predict and self.last_direct is not None:
+            pose = (self.seen, self.rotation @ self.basis.T, self.translation.copy())
+        else:
+            pose = None
+        self.recovered_side = None
+        result = self._step(ms, image, faces, palette)
+        self.positions = self.previous = None
+        if self.predict and self.last_direct is not None:
+            # Project every sticker, including hidden slots. These coordinates
+            # are for alignment only and never substitute for a pixel reading.
+            camera = camera_matrix(image.shape, FOCAL_SCALE*max(image.shape[:2]))
+            self.positions = project(np.array(POINTS), self.rotation @ self.basis.T, self.translation, camera)
+            if pose and 0 < ms-pose[0] <= 140:
+                self.previous = pose
+        return result
+
+    def _step(self, ms, image, faces, palette):
         faces = screen(image, faces)
         self.guides = []
         if palette is None or any(f.projected for f in faces):
@@ -119,8 +215,13 @@ class CubeMemory(GridMemory):
         if len(faces) >= 2 and self.start(ms, gray, faces, camera):
             return super().step(ms, image, faces, palette)
         if not self.follow(ms, gray, camera):
-            self.last_direct = None
-            return super().step(ms, image, faces, palette)
+            # Preserve a working planar transfer. A lone square has much
+            # less depth information than the last full two-plane fit.
+            carried = super().step(ms, image, faces, palette)
+            if (not self.predict or len(carried) > len(faces)
+                    or not self.recover(ms, gray, camera, faces, image, palette)):
+                self.last_direct = None
+                return carried
         corners = project(CORNERS, self.rotation, self.translation, camera)
         grids = [(self.names[i], corners[i]) for i in np.flatnonzero(self.visible())]
         known = {face.stickers[4] for face in faces}
@@ -138,6 +239,8 @@ class CubeMemory(GridMemory):
             return faces
         extra = []
         for name, c in grids:
+            if self.recovered_side and name != self.recovered_side:
+                continue
             if name in known or np.any(c < 0) or np.any(c >= image.shape[1::-1]):
                 continue
             reading = read_face(image, c, palette=palette)

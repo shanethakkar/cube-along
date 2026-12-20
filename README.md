@@ -97,12 +97,16 @@ When center readings are missing, the estimator can fit several detected outline
 
 With a calibrated camera check, the estimator tracks the cube outline and sticker seams between detections. It can follow a recent two-center fit for up to 450 ms. It drops the fit sooner if the image motion disagrees or a frame gap exceeds 140 ms. A dashed amber edge shows a predicted boundary. A face with only a dashed outline supplies no sticker votes. The model holds its last angle if it cannot follow the grip.
 
+Add `--predict` to the `--estimate` webcam command to try the experimental fallback. When seam tracking and ordinary grid transfer both fail, it projects the last two poses forward by at most one frame of motion. It checks a current face, a second center and a boundary before accepting the pose. Projected positions for the hidden stickers carry no color evidence. Optional recordings flag these poses with `pose_forecast`.
+
 An amber cross means the reader has no usable color in a poorly visible patch. A thin amber ring marks a color with reduced weight. The reader checks for glare, shadows and warm patches that might be part of a hand. A clear red or orange sticker can look similar. When both grips fit, uncover the center and tilt to show another face. For green, blue and yellow stickers it can use two clear quarters of the sample if the rest gives no competing color. Center stickers still need a strong reading. Under cool light one uniform white patch can help read neighboring stickers. Fast turns and moving fingers can still interrupt tracking.
 
 - **Tentative turn** means the camera sees part of a layer moving relative to the cube. The amber label names its center color. A partial twist can reverse, disappear or turn out to be a change of grip. Only confirmed changes enter the move history. **Grip held** means the layer is moving on the last known view.
 - **Likely layout** shows an amber warning. The 3D model is previewing a possible configuration. The move log and stored layout stay unchanged. A better view may replace or withdraw the preview.
 - **Layout recovered** updates the stored stickers from repeated views with two or more centers. The history starts with **…** when turn details are missing. Subsequent turns apply to the recovered cube.
 - **Holding last grip** means the model's angle may be stale. Show two centers to recover. If colors continue to disagree, restart and scan again.
+
+After a layout recovery the estimator checks up to 1.2 seconds of direct views for a unique two- or three-turn order. It needs two observations of each step that show changes from adjacent layouts. It leaves a gap when the order is unclear. The optional log flags these recovered paths with `path_recovered`. Repeated evidence for a two-turn layout can also delay a conflicting single turn.
 
 The layout search considers up to three recent turns. A second search follows up to 80 possible histories as frames arrive. It can catch up by as many as six steps from the last three seconds when the endpoint has repeated direct support. It only names the sequence when intermediate changes are visible. When several turns arrive together, the 3D view animates the last two and the history keeps the full reported sequence. A short explanation can be wrong when more happened out of sight. A single visible side can suggest a layout while the camera follows its corners, but cannot independently establish a new grip. See the [state estimation checks](COMPARISON.md#state-estimation) and [nine continuous video tests](COMPARISON.md#continuous-sequence-checks). The experimental tracker still loses fast solves.
 
@@ -168,7 +172,7 @@ PYTHONPATH=. .venv/bin/python tests/check_interrupted.py
 
 ## Train and evaluate the experimental reader
 
-The [synthetic perception comparison](COMPARISON.md#synthetic-perception) tests two ideas separately. A small network can propose face corners, or it can fill missing color labels inside directly measured grids. Both options are offline experiments. The webcam probe keeps the original reader. Training creates scenes in memory and writes only model checkpoints. It never reads recordings or opens a camera.
+The [synthetic perception comparison](COMPARISON.md#synthetic-perception) tests two ideas separately. A small network can propose face corners, or it can fill missing color labels inside directly measured grids. Both options are offline experiments. The webcam probe keeps the original reader. By default training generates scenes in memory. An optional annotation file adds local crops. The trainer writes only model checkpoints and never opens a camera.
 
 For local training use a separate Python 3.14 environment. These commands assume a compatible NVIDIA GPU. The reference run used PyTorch 2.10.0 with CUDA 12.8. Install the [tracking setup](#perspective-grids-and-pose) first for the replay files, face detector and baseline CPU environment.
 
@@ -203,6 +207,43 @@ done
 ```
 
 For a private recording with logged measurements, run `"$py" tests/check_tracking.py "$recording" --rescreen` and repeat with `--learned "$model" --cuda`. Both commands use the recorded corners and match video frames to the log. Compare the timings and moves. These recordings have no independent move labels.
+
+### Fine-tuning on local crops
+
+Keep entire recordings separate for training, development and evaluation. Put your own crops and a JSON list like the following in `local-data/labels/`. Each entry gives an image relative to the JSON file, one to three face outlines in clockwise pixel order starting at the top left of each grid, and nine labels per face in row order. Use the fixed-center letters from the scan and `?` for unreadable cells. Optional background points mark hands or other non-sticker regions. Only small patches around explicit labels contribute to the color loss. Mark every usable face for the corner detector.
+
+```json
+[{"image":"crop.png","faces":[{"quad":[[20,20],[110,20],[110,110],[20,110]],"labels":"UUU?U?UUU"}],"background":[[140,88]]}]
+```
+
+Continue from the training environment and checkpoint above. The second stage mixes an augmented local crop into every third sample. The validation command checks the seed ranges from the entire checkpoint lineage. Use a fresh output directory for each run.
+
+```bash
+"$py" -m cubealong.train "$run/extra" --initial "$model" --seed 350000 --steps 1800 --lr .00045
+"$py" -m cubealong.train "$run/mixed" --initial "$run/extra/1800.pt" --seed 420000 --steps 1200 --lr .00024 --annotations local-data/labels/train.json
+model="$run/mixed/1200.pt"
+"$py" tests/check_perception.py "$model" --cuda
+```
+
+### Compare continuous recordings
+
+These commands compare the original estimator against the new move checks and optional 3D forecast on five recordings. They work with the tracking setup alone. To also evaluate the network, use the training Python for the second replay with `--learned "$model" --neighbor --cuda`. Dropping `--neighbor` tests supplementary colors instead. Calibration uses a separate sample from the default download. Video hashes, frame counts, sampling intervals and frame rates must agree across each pair. Measurements go into fresh directories.
+
+```bash
+bash scripts/fetch-samples.sh
+bash scripts/fetch-samples.sh --validation
+export PYTHONPATH=. OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=2 OPENCV_FOR_THREADS_NUM=1
+bench=$(mktemp -d local-data/replays.XXXXXXXX)
+mkdir "$bench/base" "$bench/candidate"
+for id in 64b5 650b 9d59 6eb1 7dfc; do
+  clip=$(echo local-data/cubed-v1/captures/"$id"*)
+  .venv/bin/python tests/check_camera_replay.py "$bench/$id.cache" "$bench/base/$id.jsonl" --clip "$clip" --estimate
+  .venv/bin/python tests/check_camera_replay.py "$bench/$id.cache" "$bench/candidate/$id.jsonl" --clip "$clip" --estimate --predict
+done
+.venv/bin/python tests/benchmark.py "$bench/base" "$bench/candidate" --output "$bench/report.json"
+```
+
+Pass `--strict` to the benchmark to fail if any candidate update cannot be matched in order. It always reports how far tracking got. A tracker can stop early with zero incorrect guesses. For a local recording with logged face measurements, `.venv/bin/python tests/check_forecast.py "$recording"` hides a second detection and disables optical flow. It checks agreement with the withheld detector, which can itself be wrong. See the [recorded results](COMPARISON.md#real-world-tracking-checks).
 
 ## Reconstruct a solve from a recording
 

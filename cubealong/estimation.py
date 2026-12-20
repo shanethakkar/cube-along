@@ -6,6 +6,7 @@ from functools import lru_cache
 import numpy as np
 
 from .grips import GripCandidates
+from .paths import PathEvidence
 from .pose import CENTER, POINTS, ROTATIONS, SLOTS
 from .settled import center_fits, reveal_pair
 from .stream import SequenceEvidence
@@ -188,11 +189,12 @@ class LayoutSearch:
 class StateTracker(TemporalTracker):
     """Keep turn evidence and estimated endpoints as separate outputs."""
 
-    def __init__(self, scan=None):
+    def __init__(self, scan=None, *, paths=True):
         super().__init__(scan)
         self.orientation = GripMemory()
         self.grips = GripCandidates()
         self.stream = SequenceEvidence(scan)
+        self.paths = PathEvidence() if paths else None
         self.search = LayoutSearch()
         self.estimate = self.state
         self.gap_index = None
@@ -208,14 +210,24 @@ class StateTracker(TemporalTracker):
             fits = center_fits(pose)
             sample.update(visible=int(np.count_nonzero(pose.colors)), ambiguous_grip=True)
         anchor = self.state if self.locked and not self.hidden.possible.any() else None
+        if self.paths:
+            self.paths.observe(ms, pose, fits, anchor)
         self.stream.follow(ms, faces, pose, fits, anchor)
         return sample, pose, fits
 
     def commit(self, sample, moves, state):
-        if moves and not sample.get("sequence") and self.stream.conflicts(self.state, state):
+        if moves and not sample.get("sequence") and (
+                self.stream.conflicts(self.state, state)
+                or (self.paths and len(moves) == 1 and self.paths.conflicts(self.state, state))):
             sample.pop("recovered_pair", None)
             sample.update(ambiguous=True, status="uncertain", decision="uncertain")
             return sample
+        if self.paths:
+            if not moves:
+                moves = self.paths.explain(self.state, state)
+                if moves:
+                    sample["path_recovered"] = True
+            self.paths.frames.clear()
         return super().commit(sample, moves, state)
 
     def step(self, ms, faces, flow=None):
@@ -234,7 +246,7 @@ class StateTracker(TemporalTracker):
                 self.locked = True
                 sample["sequence"] = True
                 self.commit(sample, *recovered)
-                if not recovered[0]:
+                if len(self.moves) == count:
                     self.gap_index = count
                     sample["recovered_layout"] = True
                 for key in ("suspect", "hidden", "ambiguous", "reveal"):
@@ -256,8 +268,9 @@ class StateTracker(TemporalTracker):
                     self.commit(sample, [], layout)
                     self.search.reset(ms, before)
                     self.preview_ms = None
-                    self.gap_index = count
-                    sample["recovered_layout"] = True
+                    if len(self.moves) == count:
+                        self.gap_index = count
+                        sample["recovered_layout"] = True
                     sample.pop("suspect", None)
                 else:
                     self.preview_ms = ms

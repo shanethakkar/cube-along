@@ -2,6 +2,7 @@
 
 import importlib.util
 import unittest
+from unittest.mock import patch
 
 if not all(importlib.util.find_spec(m) for m in ("numpy", "cv2", "PIL")):
     raise unittest.SkipTest("Install the vision dependencies first")
@@ -17,6 +18,8 @@ from cubealong.estimation import StateTracker
 from cubealong.faces import Face, project_grid
 from cubealong.geometry import COLORS, SOLVED, moved
 from cubealong.model_view import CubeView
+from cubealong.pose import INDEX
+from cubealong.scan import face_points
 from cubealong.probe import preview
 from cubealong.refine import cube_grids
 from cubealong.settled import observation, reliability
@@ -126,6 +129,28 @@ class ContinuityTests(unittest.TestCase):
                     cv2.line(self.image, *np.int32(project_grid(corners, line)), (0, 0, 0), 2)
         self.direct = cube_grids(0, self.image, self.detections, self.palette, self.memory)
         self.assertEqual(self.memory.last_direct, 0)
+
+    def test_single_plane_forecast_tracks_slots_but_needs_a_second_side(self):
+        self.memory.predict = True
+        cube_grids(40, self.image, self.detections, self.palette, self.memory)
+        self.memory.anchor = None  # Also disable the ordinary planar transfer.
+        with patch.object(self.memory, "follow", return_value=False):
+            frame = np.roll(self.image, 4, axis=1)
+            grids = cube_grids(80, frame, [(.95, self.detections[0][1]+[4, 0])],
+                               self.palette, self.memory)
+            self.assertEqual(self.memory.seen, 80)
+            self.assertEqual(self.memory.last_direct, 40)
+            self.assertEqual([f.projected for f in grids], [False, True])
+            self.assertEqual(self.memory.positions.shape, (54, 2))
+            for face in grids:
+                slot = INDEX[face_points(face.stickers[4])[4]]
+                center = project_grid(face.corners, [(1.5, 1.5)])[0]
+                np.testing.assert_allclose(self.memory.positions[slot], center, atol=1)
+            blank = np.zeros_like(frame)
+            cv2.fillConvexPoly(blank, np.int32(grids[0].corners), COLORS["B"][::-1])
+            self.memory.step(120, blank, grids[:1], self.palette)
+            self.assertIsNone(self.memory.positions)
+            self.assertIsNone(self.memory.last_direct)
 
     def test_seams_follow_translation_without_renewing_the_anchor(self):
         tracker, model = StateTracker(), CubeView()

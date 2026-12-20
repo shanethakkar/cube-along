@@ -36,7 +36,7 @@ def matches(faces, predictions):
 
 
 def simulated(reader, count):
-    if any(seed in reader.training for seed in range(count)):
+    if any(seeds and seeds.start < count for seeds in [reader.training, *reader.ancestors]):
         raise ValueError("Validation seeds overlap training")
     totals = Counter()
     for seed in range(count):

@@ -45,7 +45,7 @@ def extract(cache, clip, *, cuda=False):
 
 
 def measure(cache, output, clip, *, preset=False, bridge=False, estimate=False,
-            learned=None, replace_grids=False):
+            learned=None, replace_grids=False, predict=False, neighbor=False):
     # The recording has no scan. Use the color examples from a different
     # clip. No turn information enters the detector or the color reader.
     lighting = Lighting() if preset else None
@@ -54,7 +54,7 @@ def measure(cache, output, clip, *, preset=False, bridge=False, estimate=False,
         colors = palette(list(samples()), None)
         calibrated = Palette({f: [colors[name]]*9 for f, name in NAMES.items()})
     motion = Motion()
-    memory = CubeMemory() if estimate else GridMemory() if bridge else None
+    memory = CubeMemory(predict=predict) if estimate else GridMemory() if bridge else None
     path = clip/"video.mp4"
     with path.open("rb") as source:
         digest = hashlib.file_digest(source, "sha256").hexdigest()
@@ -68,8 +68,10 @@ def measure(cache, output, clip, *, preset=False, bridge=False, estimate=False,
                 header["bridge"] = True
             if estimate:
                 header["estimate"] = True
+            if predict:
+                header["predict"] = True
             if learned:
-                header["perception"] = "grids" if replace_grids else "supplement"
+                header["perception"] = "grids" if replace_grids else "neighbor" if neighbor else "supplement"
             print(json.dumps(header), file=dest)
             for i in range(header["frames"]):
                 if not video.grab():
@@ -88,7 +90,10 @@ def measure(cache, output, clip, *, preset=False, bridge=False, estimate=False,
                         if replace_grids:
                             detected = proposals
                     faces = cube_grids(ms, image, detected, calibrated, memory)
-                    if learned and not replace_grids:
+                    if neighbor:
+                        from cubealong.perception import neighbor as add_neighbor
+                        faces = add_neighbor(image, faces, proposals, prob, calibrated)
+                    elif learned and not replace_grids:
                         from cubealong.perception import supplement
                         faces = supplement(faces, prob, image.shape)
                 else:
@@ -123,10 +128,15 @@ if __name__ == "__main__":
     parser.add_argument("--bridge", action="store_true", help="Remeasure temporarily missing adjacent sides")
     parser.add_argument("--estimate", action="store_true", help="Use the live estimator's geometry and visibility checks")
     parser.add_argument("--learned", type=Path, help="Test supplementary synthetic color estimates")
-    parser.add_argument("--replace-grids", action="store_true", help="Test learned corners alone")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--neighbor", action="store_true", help="Use the network only to find a missing side")
+    mode.add_argument("--replace-grids", action="store_true", help="Test learned corners alone")
+    parser.add_argument("--predict", action="store_true", help="Recover a 3D pose from a recent moving grip")
     args = parser.parse_args()
-    if args.replace_grids and not args.learned:
-        parser.error("--replace-grids requires --learned")
+    if args.predict and not args.estimate:
+        parser.error("--predict requires --estimate")
+    if (args.neighbor or args.replace_grids) and not args.learned:
+        parser.error("--neighbor and --replace-grids require --learned")
     if args.learned and not args.estimate:
         parser.error("--learned requires --estimate")
     if (args.bridge or args.estimate) and args.preset:
@@ -138,6 +148,6 @@ if __name__ == "__main__":
         from cubealong.perception import LearnedReader
         learned = LearnedReader(args.learned, "cuda" if args.cuda else "cpu")
     measure(args.cache, args.output, args.clip, preset=args.preset, bridge=args.bridge, estimate=args.estimate,
-            learned=learned, replace_grids=args.replace_grids)
+            learned=learned, replace_grids=args.replace_grids, predict=args.predict, neighbor=args.neighbor)
     if not args.estimate and args.clip.resolve() == CLIP.resolve():
         check(args.output, temporal=args.bridge)

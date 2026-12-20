@@ -478,3 +478,48 @@ Here are the final layout scores on `bef12b32` after independent known starts. T
 The extra triple recovered the layout. Exact histories stayed at 21, 13 and 10. The uninterrupted replay failed to acquire the starting grip. The [nine continuous recordings](#reproduce-continuous-sequence-checks) showed the risk of additional votes. Initially one of 41 updates failed the reference check on `0565`. Withholding new white labels removed that error on the same development data. We replayed the cached measurements with those labels and votes restored to their original values. Both readers then matched 41 updates and reached the same last verified turn in each clip. The extra colors recovered more intervening moves on `4477`, reducing its gaps from three to two. No continuous solve finished. This is a reason to keep the experiment offline until we have independent validation.
 
 To repeat the nine-clip comparison, keep the cached corners from the continuous tests. For each clip, rerun `tests/check_camera_replay.py` in the training environment with the same cache, a fresh output file, `--clip "$clip" --estimate --learned "$model" --cuda`, then run `tests/check_stream.py` on that output with `--estimate`. For the reported results we used GPU-extracted baseline corners for the video replays and the seven views. The 20-turn control uses CPU baseline inference.
+
+## Real-world tracking checks
+
+### Can the network read a sticker when it knows where to look?
+
+We continued the [synthetic reader](#synthetic-perception) from commit `0594e4c` with 57,600 new renders including colored seams, side shadows, pale yellow plastic and more varied finger shapes. The final stage used 25,600 more renders and 12,800 augmented samples from 24 manually marked crops from two local recordings. The annotations mark individual sticker interiors and background points. The marks and weights remain local. See [fine-tuning on local crops](README.md#fine-tuning-on-local-crops) for the training procedure. A fresh run uses the updated renderer from the start.
+
+Two other recordings supplied development and evaluation points. Each has 36 sticker and 12 hand points across 12 frames. These are small samples from a familiar setup, with earlier experiments on the same sessions. The evaluation recording was excluded from training and model selection.
+
+| Reader | Development colors at known points | Evaluation colors at known points | Evaluation hand points rejected | Evaluation colors using proposed corners and the ordinary color reader |
+| --- | ---: | ---: | ---: | ---: |
+| Original synthetic | 30/36 | 28/36 | 11/12 | 19/36 |
+| Extended synthetic | 32/36 | 33/36 | 11/12 | 27/36 |
+| Mixed | 33/36 | 36/36 | 11/12 | 24/36 |
+
+The existing detector and ordinary reader got 25/36 at evaluation, with ten unknowns and one wrong sticker. On seven other camera views the mixed model fitted a plane on 177/280 frames, with only 19 direct grips. The original detector had 149 fits and 27 direct grips. The mixed model's corners followed all 20 turns in the controlled render. Knowing a sticker's position eliminates much of the real camera problem.
+
+### What survives a missing face?
+
+We withheld one of two observed faces in 517 frames across two webcam recordings. We also disabled optical flow, kept the first detection and used a fixed palette because the webcam calibration expires. A match requires the same center and all four corners within 20% of the square root of the withheld face area, allowing cyclic corner order. The reference here is another detector reading. These trials measure agreement on artificially interrupted clear views.
+
+| Recovery strategy | Match | Disagreement | No projected neighbor |
+| --- | ---: | ---: | ---: |
+| Existing grid transfer | 355 | 27 | 135 |
+| Transfer first, then short 3D forecast | 368 | 33 | 116 |
+
+A first attempt refitted depth from a single plane. It often replaced a good transfer with a worse estimate. The opt-in forecast preserves successful transfers and uses the size and roll of the remaining face to update the recent pose. It requires a second center and an outer edge in the current image. The ordinary webcam mode keeps the existing geometry.
+
+### Continuous recordings
+
+The [paired benchmark](README.md#compare-continuous-recordings) checks each changed layout against the next matching 54-sticker reference and checks any named turns against the intervening sequence, grouping turns of the same face. Scoring stops at the first unmatched update. “Through” sums the last verified reference indices. It includes skipped history. Neither that sum nor the fraction of verified updates measures move recall. The tracker receives the initial state and camera observations. Only the scorer reads the move log.
+
+The development set combines the [nine continuous recordings](#reproduce-continuous-sequence-checks) with `bef12b32`. Filling missing labels with the mixed model added 8,083 readings but lost one verified update. Restricting the network to finding a missing neighbor added two frames with multiple detected grids in 12,457 frames. The existing detector remains the live reader. The candidate below uses the optional forecast, the learned neighbor check and the new path checks. We used GPU-extracted corners for both sides.
+
+The first test on `64b5`, `650b` and `9d59` gave both versions 59 verified updates out of 60. On `64b5` the tracker issued F′ after missing U U. Several direct frames supported U2 F′ and contradicted the single turn. We added a check that delays the single when the same legal pair explains three recent contradictory views. That suppresses the false update without recovering the missing turns. The three recordings now count as development data. We reserved two further clips for a fresh comparison.
+
+| Clips | Logged turns | Baseline verified / issued | Candidate verified / issued | Candidate through | Candidate history gaps |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ten development clips | 895 | 41/41 | 41/41 | 67 | 7 |
+| Three clips after the correction | 235 | 59/60 | 59/59 | 107 | 16 |
+| Two fresh clips, `6eb1` and `7dfc` | 172 | 2/2 | 2/2 | 3 | 1 |
+
+On the fresh clips, both systems stopped making progress early. In `7dfc` the reader found multiple direct grids in 1,087 of 1,381 frames, but only 125 frames had a unique grip from the centers and at least ten readable stickers. It issued zero updates. The paired report separates these counters as `two_direct` and `registered`. They cover the entire video, including frames past any rescan request.
+
+On `bef12b32` with a fresh known start per window, the candidate matched 21/26 single-turn layouts, 14/22 pairs and 13/24 triples. Exact move histories were 21, 13 and 10 respectively. In controlled tests the path check distinguished L R from R L across dropouts when the intermediate views repeated. With the middle hidden it kept the ambiguity. It did not recover additional named paths on these continuous recordings. None of the 15 solves completed.

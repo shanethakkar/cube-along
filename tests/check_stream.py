@@ -38,7 +38,7 @@ def score_updates(start, expected, updates):
                 first_unmatched_frame=first_error)
 
 
-def check(clip, path, *, temporal=False, estimate=False):
+def check(clip, path, *, temporal=False, estimate=False, paths=True, quiet=False):
     header, rows = load_grids(path)
     with (clip/"video.mp4").open("rb") as stream:
         if header["sha256"] != hashlib.file_digest(stream, "sha256").hexdigest():
@@ -46,7 +46,9 @@ def check(clip, path, *, temporal=False, estimate=False):
     scramble, scan = recording_start(json.loads((clip/"scramble.json").read_text()))
     state = starting_cube(scramble, scan)
     tracker_type = StateTracker if estimate else TemporalTracker if temporal else SettledTracker
-    tracker = tracker_type({f: "".join(state[p] for p in face_points(f)) for f in TOP})
+    initial = {f: "".join(state[p] for p in face_points(f)) for f in TOP}
+    tracker = tracker_type(initial, paths=paths) if estimate else tracker_type(initial)
+    recovered_paths = 0
     locked = stop = None
     recoveries = []
     updates = []
@@ -58,6 +60,7 @@ def check(clip, path, *, temporal=False, estimate=False):
         if "covered" in row:
             faces = mask_whites(faces, row["covered"])
         sample = tracker.step(row["frame"]*1000/header["fps"], faces, flow)
+        recovered_paths += int(sample.get("path_recovered", False))
         if locked is None and tracker.locked:
             locked = row["frame"]
         if sample.get("recovered_layout"):
@@ -82,7 +85,9 @@ def check(clip, path, *, temporal=False, estimate=False):
                   exact_prefix=common_length(prefix, expected),
                   estimated=tracker.moves, layout_recoveries=recoveries)
     report.update(score_updates(state, expected, updates))
-    print(clip.name[:8], json.dumps(report))
+    report["recovered_paths"] = recovered_paths
+    if not quiet:
+        print(clip.name[:8], json.dumps(report))
     return report
 
 
