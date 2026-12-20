@@ -52,6 +52,13 @@ def change_hint(face):
     return f"Keep {NAMES[face]} visible. Tilt to show another center before turning again."
 
 
+def layout_hint(sample):
+    if sample.get("reveal"):
+        first, second = sample["reveal"]
+        return f"Tilt to show {NAMES[second]} beside {NAMES[first]} to check this layout."
+    return "Show two centers to check this layout. No move added."
+
+
 def surfaces():
     """Build plastic faces and rounded sticker insets on the 26 visible cubies."""
     for center in product((-1, 0, 1), repeat=3):
@@ -115,6 +122,7 @@ class CubeView:
 
     def __init__(self, state=SOLVED):
         self.state = state
+        self.preview = None
         self.rotation = self.grip = self.seen = None
         self.partial = False
         self.outlines = {}
@@ -139,9 +147,11 @@ class CubeView:
             return None, False
         return candidates[near[0]], not direct
 
-    def follow(self, ms, pose, fits, moves):
+    def follow(self, ms, pose, fits, moves, *, continued=None):
         """Carry the display through a partial view without changing the move search."""
         rotation, self.partial = self._read_grip(ms, pose, fits)
+        if continued is not None:
+            rotation, self.partial = continued, True
         if rotation is not None:
             # A single plane can change the estimated tilt even if the cube
             # hasn't moved. Compare against the last accepted outlines.
@@ -182,6 +192,8 @@ class CubeView:
         if self.rotation is None:
             return None
         basis = (CAMERA if camera else PRESENTATION @ PLAYER) @ self.rotation
+        if self.preview is not None:
+            return render(self.preview, basis)
         for start, state, move in self.animation:
             if ms < start+165:
                 t = max(0, (ms-start)/165)
@@ -248,10 +260,14 @@ class ModelPanel:
         clear = current and not model.partial and sample["decision"] == "ready"
         if sample["decision"] == "rescan":
             status = "State unclear · rescan"
-        elif sample.get("changed_face"):
-            status = "Possible change"
         elif not current:
             status = "Holding last grip"
+        elif model.preview is not None:
+            status = "Likely layout · check"
+        elif sample.get("recovered_layout"):
+            status = "Layout recovered"
+        elif sample.get("changed_face"):
+            status = "Possible change"
         elif model.partial:
             status = "Following a partial view"
         elif not clear:
@@ -263,7 +279,11 @@ class ModelPanel:
                   "Turn names follow your grip when each move is detected.")
         if not clear:
             detail = "Last confirmed layout. Show two centers to check for missed turns."
-        if sample.get("changed_face") and sample["decision"] == "uncertain":
+        if sample.get("recovered_layout"):
+            detail = "The stickers match. The move order is unclear."
+        elif model.preview is not None:
+            detail = layout_hint(sample)
+        elif sample.get("changed_face") and sample["decision"] == "uncertain":
             detail = change_hint(sample["changed_face"])
         self.canvas.itemconfigure(self.detail, text=detail)
         self.canvas.delete("centers")

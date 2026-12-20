@@ -68,19 +68,36 @@ The tracker compares recent sticker readings against different legal turns and p
 
 If the centers briefly disappear between two quick turns, the experimental tracker can use the visible grids to check the first turn once both centers return. **Possible change** means a single face repeatedly disagrees with the remembered layout in all four orientations. Keep that face visible and tilt the whole cube to reveal another center before twisting a layer. The warning alone leaves the move history unchanged.
 
+### Recover the layout after missed turns
+
+Use the experimental `--estimate` mode with the [existing vision setup](#perspective-grids-and-pose). It includes temporal tracking. The default tracker and `--temporal` remain available.
+
+```bash
+.venv/bin/python -m cubealong.probe --device 0 --scan --baseline --estimate
+.venv/bin/python -m unittest discover -s tests -p 'test_estimation.py'
+```
+
+After the scan, let the camera see two centers. Try two quick turns, then pause. Keep your grip and tilt the whole cube to reveal a second side if asked. The preview reports grip and sticker layout separately.
+
+- **Likely layout** shows an amber warning. The 3D model is previewing a possible configuration. The move log and stored layout stay unchanged. A better view may replace or withdraw the preview.
+- **Layout recovered** updates the stored stickers from repeated views with two or more centers. The history starts with **…** when turn details are missing. Subsequent turns apply to the recovered cube.
+- **Holding last grip** means the model's angle may be stale. Show two centers to recover. If colors continue to disagree, restart and scan again.
+
+The search considers up to three recent turns. A short explanation can be wrong when more happened out of sight. A single visible side can suggest a layout while the camera follows its corners, but cannot independently establish a new grip. See the [state estimation checks](COMPARISON.md#state-estimation).
+
 ### Optional local recording
 
 Recording starts off each time. With FFmpeg and libx264 installed, click **Record** during the turn check to save a silent copy of the 432 × 768 center crop without overlays. In guided mode the button becomes available after **Check a turn**. Look for the red **RECORDING** banner. **Stop recording** saves the clip and leaves the camera running. **Stop camera** or Escape also finishes the recording.
 
 Each recording gets a new private folder under `recordings/` in the project. The terminal prints its location. The folder contains `camera.mp4` and `frames.jsonl` with elapsed milliseconds, test step, visibility, decision and estimated move history for each frame. A clip may include faces or surroundings. The probe has no audio input or network upload, and recordings are ignored by Git. The six-face calibration stays in memory. Remove a clip's folder to delete both files.
 
-With `--temporal`, clicking **Record** also saves grid corners, sticker labels, color votes, projection flags and motion estimates in the same local log. To replay those measurements, start recording while the cube is solved and before the first move. Replace the example folder with the recording directory printed by the probe.
+With `--temporal` or `--estimate`, clicking **Record** also saves grid corners, sticker labels, color votes, projection flags and motion estimates in the same local log. To replay those measurements, start recording while the cube is solved and before the first move. Replace the example folder with the recording directory printed by the probe.
 
 ```bash
 PYTHONPATH=. .venv/bin/python tests/check_webcam_log.py recordings/check-EXAMPLE
 ```
 
-This prints fixed-center estimates and times from a fresh tracker. It ignores lesson prompts and previously logged estimates. The replay starts without any tracking history from before recording began. Older videos lack these measurements.
+This prints fixed-center estimates and times from a fresh tracker. Add `--estimate` to run state estimation and include likely and recovered layouts in U, R, F, D, L, B face order. The state estimator also logs grip, layout status and gaps in the move history during recording. It ignores lesson prompts and previously logged estimates. The replay starts without any tracking history from before recording began. Older videos lack these measurements.
 
 For a four-step baseline, run the following command. After scanning, click **Next step** or press **Space** to advance through a natural grip, whole-cube rotation, individual turns and a pair of turns. Advance manually even if a turn is missed or the tracker loses the cube. The prompts do not influence recognition. On step four, click **Finish and stop camera**. Recording remains optional.
 

@@ -114,13 +114,17 @@ def turns(seed, tracker_type=SettledTracker):
                     state = moved(state, token)
                 tracker = tracker_type(grids(state))
                 pair = None
+                changed = False
                 for frame, faces in enumerate(sequence(rng, state, move, angle, condition)):
                     info = tracker.step(50*frame, faces)
+                    changed |= info.get("recovered_layout", False) or info.get("layout") == "likely"
                     if frame >= 8 and info.get("reveal"):
                         pair = info["reveal"]
                 negative = condition in ("regrip", "hidden", "noisy idle")
                 if not tracker.locked:
                     outcome = "no grip"
+                elif negative and changed:
+                    outcome = "unexpected layout"
                 elif tracker.moves == ([] if negative else [move]):
                     outcome = "withheld" if negative else "correct"
                 elif not tracker.moves:
@@ -177,8 +181,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed", type=int, default=71)
     parser.add_argument("--temporal", action="store_true")
+    parser.add_argument("--estimate", action="store_true")
     args = parser.parse_args()
     from cubealong.temporal import TemporalTracker
-    tracker_type = TemporalTracker if args.temporal else SettledTracker
+    from cubealong.estimation import StateTracker
+    tracker_type = StateTracker if args.estimate else TemporalTracker if args.temporal else SettledTracker
     print(json.dumps(dict(seed=args.seed, lighting=lighting(args.seed),
                           turns=turns(args.seed, tracker_type)), indent=2))

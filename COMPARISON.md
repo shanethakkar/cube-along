@@ -332,3 +332,35 @@ A separate logistic regression in `tests/check_onset.py` predicts whether the cu
 | Combined | 72% | 46% |
 
 The classifier misses too much activity or produces too many false signals to gate live recognition. This measures proximity to a turn onset on part of one solve. It cannot identify a turn or establish performance on a new player. No model is saved.
+
+## State estimation
+
+The optional `--estimate` mode keeps the temporal move detector. A separate search ranks legal 54-sticker layouts from recent observations. A missing intermediate step can leave the order unknowable even when the final stickers are clear. For example, turning opposite faces in either order produces the same layout.
+
+There are 262 distinct sticker permutations within two outer turns, counting the unchanged layout and half turns. With at least 14 repeatedly seen stickers, strong direct evidence and at least 300 ms since the last anchor, the search can consider 3,502 permutations within three turns. It also checks the layout preceding the last update for two seconds. Evidence comes from a compatible sequence of frames spanning at most 420 ms. Color votes rank candidates alongside the number of changes, elapsed time and detected motion. The ranking is heuristic.
+
+A lone center can carry orientation through successive compatible grid outlines. After a gap longer than 250 ms without a usable orientation, another center is needed. A likely preview never votes on turns. To replace the stored layout, the search requires repeated direct readings of at least ten stickers including three changes, and a margin of two stickers over competing layouts of equal or shorter length. A known hidden alternative blocks this update. Longer paths and persistent color errors can still fool the search.
+
+### Endpoint checks
+
+These are overlapping windows from the same frame-indexed recording and proxy measurements used in [tracking across frames](#tracking-across-frames). Each starts with a known layout. The tracker must acquire the grip before the first labeled onset. Windows without a starting grip or ending in a rescan count against the totals. Ground truth comes from applying the recorded turns to the known start. A match requires all 54 stored stickers to agree. Preview-only matches are additional windows where only the tentative layout matched at the end.
+
+| Window | Temporal layout | Estimated layout | Preview only | Exact move list in both modes |
+| --- | ---: | ---: | ---: | ---: |
+| One turn | 21/26 | 21/26 | 1 | 21/26 |
+| Two turns | 14/22 | 14/22 | 1 | 13/22 |
+| Three turns | 8/24 | 11/24 | 3 | 8/24 |
+
+For the three-turn windows with a correct stored endpoint, median time from final labeled onset to a layout that stayed correct through the end was 209 ms rounded for temporal tracking and 233 ms for state estimation. The sets of successful windows differ. Timings include physical turning time and exclude processing. These are development results from a single recording. The three uninterrupted speed solves above still produced no layout recoveries and the same move prefixes.
+
+In the fixed-angle synthetic pair test, all 540 final layouts were recovered when the intermediate layout was entirely hidden. No move was added in those trials. With only the centers blank in the intermediate view, 432 sequences were exact and 108 more had only the layout recovered. These tests supply clean three-face endpoints. The 648 synthetic regrips, hidden changes and noisy stationary trials produced no preview, layout recovery or move.
+
+Use the `bridge.jsonl` produced by [the comparison commands](#reproduce-the-comparison) and the same environment. To compare continuous solves, pass `--estimate` to `tests/check_stream.py` with each clip and its projected-grid measurements.
+
+```bash
+export PYTHONPATH=.
+.venv/bin/python tests/check_state.py "$run/bridge.jsonl"
+.venv/bin/python tests/check_interrupted.py --estimate
+.venv/bin/python tests/check_angles.py --estimate --seed 71
+.venv/bin/python tests/check_angles.py --estimate --seed 2026
+```

@@ -74,6 +74,33 @@ class RecordingTests(unittest.TestCase):
                      for m in ("cv2", "PIL", "tkinter", "numpy")), "Needs desktop probe")
 class ControlsTests(unittest.TestCase):
     @patch("cubealong.probe.cv2.VideoCapture")
+    def test_state_recovery_marks_a_gap_without_fabricating_move_labels(self, camera):
+        import tkinter as tk
+        import numpy as np
+        from cubealong.geometry import SOLVED, moved
+        from cubealong.probe import Window
+        from test_intelligence import faces
+        root = tk.Tk()
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        camera.return_value.read.return_value = (True, np.zeros((720, 1280, 3), np.uint8))
+        reader = Mock(return_value=faces(SOLVED))
+        window = Window(root, reader, 0, baseline=True, estimate=True)
+        window.elapsed = Mock(side_effect=range(0, 2000, 40))
+        window.toggle()
+        self.addCleanup(window.stop)
+        end = moved(moved(SOLVED, "U"), "R'")
+        for state in [SOLVED]*6 + [None]*4 + [end]*8:
+            root.after_cancel(window.timer)
+            reader.return_value = faces(state) if state else []
+            window.tick()
+        self.assertEqual(window.history["text"], "…")
+        self.assertIn("Layout recovered", window.latest["text"])
+        self.assertIn("Grip direct", window.stats["text"])
+        self.assertEqual(window.probe.model.state, end)
+        self.assertFalse(window.probe.moves)
+
+    @patch("cubealong.probe.cv2.VideoCapture")
     def test_baseline_can_continue_during_a_rescan_without_a_turn(self, camera):
         import tkinter as tk
         import numpy as np

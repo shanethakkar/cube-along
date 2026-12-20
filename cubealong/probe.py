@@ -9,9 +9,10 @@ from PIL import Image, ImageDraw
 
 from .bridge import GridMemory
 from .calibration import GUIDE, NAMES, ORDER, GuidedScan
+from .estimation import StateTracker, sticker_map
 from .faces import CENTERS, GridReader, project_grid
 from .geometry import COLORS, SOLVED, moved
-from .model_view import CubeView, ModelPanel, change_hint
+from .model_view import CubeView, ModelPanel, change_hint, layout_hint
 from .motion import Motion
 from .recording import Recording
 from .settled import SettledTracker
@@ -118,8 +119,9 @@ def guidance(sample):
 class Probe:
     """Timestamp observations in milliseconds so dropped frames count as gaps."""
 
-    def __init__(self, scan=None, *, temporal=False):
-        self.tracker = TemporalTracker(scan) if temporal else SettledTracker(scan)
+    def __init__(self, scan=None, *, temporal=False, estimate=False):
+        tracker = StateTracker if estimate else TemporalTracker if temporal else SettledTracker
+        self.tracker = tracker(scan)
         self.motion = Motion()
         self.flow = None
         self.start = read_scan(scan) if scan is not None else SOLVED
@@ -148,6 +150,7 @@ class Probe:
         self.counts[decision] += 1
         self.locked = self.tracker.locked
         if decision == "rescan":
+            self.model.preview = None
             return sample, "State unclear", "Show another angle. If the view still disagrees, restart the check."
         if not self.locked:
             return sample, "Finding starting grip", guidance(sample)
@@ -157,7 +160,20 @@ class Probe:
             self.covered = False
             self.last_ready = None
         # Keep display smoothing and relative notation out of recognition.
-        self.model.follow(ms, *self.tracker.observation, self.moves)
+        continued = None
+        if isinstance(self.tracker, StateTracker):
+            if sample.get("recovered_layout"):
+                self.state = self.model.state = sticker_map(self.tracker.state)
+                self.model.animation.clear()
+                self.last_ready = None
+            if sample["grip"] == "continued":
+                continued = self.tracker.orientation.rotation
+            self.model.preview = (sticker_map(self.tracker.estimate)
+                                  if sample["layout"] == "likely" else None)
+        self.model.follow(ms, *self.tracker.observation, self.moves, continued=continued)
+        if self.model.preview is not None:
+            self.last_ready = None
+            return sample, "Likely layout", layout_hint(sample)
         # Keep the instruction legible through brief dropouts. The live
         # visibility label and amber indicator still reflect each frame.
         if sample["status"] == "lost":
@@ -184,6 +200,8 @@ class Probe:
         return sample, *self.last_instruction
 
     def instruction(self):
+        if isinstance(self.tracker, StateTracker) and self.tracker.gap_index is not None:
+            return "Tracking layout", "The dots in the history mark missed turns. Check the 3D cube."
         if not self.moves:
             return "Grip found", "Turn any one face a quarter turn. Pause so we can check it."
         if self.moves[0].endswith("2") or len(self.moves) > 2 or (
@@ -197,18 +215,20 @@ class Probe:
 
 
 class Window:
-    def __init__(self, root, reader, device, *, guided=False, baseline=False, temporal=False):
+    def __init__(self, root, reader, device, *, guided=False, baseline=False, temporal=False, estimate=False):
         import tkinter as tk
         self.root, self.reader, self.device = root, reader, device
         self.capture = self.timer = None
         self.guided = guided
         self.baseline = baseline
-        self.temporal = temporal
+        self.estimate = estimate
+        self.temporal = temporal or estimate
         self.phase = 0
         self.recording = None
         self.automatic = True
         self.scan = self.palette = None
-        root.title("CubeAlong  /  Experimental tracking" if temporal else "CubeAlong  /  Webcam check")
+        mode = "State estimation" if estimate else "Experimental tracking" if temporal else "Webcam check"
+        root.title(f"CubeAlong  /  {mode}")
         root.configure(bg=BG)
         root.resizable(False, False)
         self.video = tk.Canvas(root, width=342, height=608, bg="#161F30", highlightthickness=0)
@@ -322,7 +342,7 @@ class Window:
         if self.scan.face is None:
             if self.scan.palette is None:
                 return
-            self.probe = Probe(self.scan.scan, temporal=self.temporal)
+            self.probe = Probe(self.scan.scan, temporal=self.temporal, estimate=self.estimate)
             self.panel.reset(waiting=True)
             self.record.configure(state="normal")
             self.privacy.configure(text="RECORDING OFF  ·  Click Record to save", fg=AMBER)
@@ -428,7 +448,7 @@ class Window:
         self.phase = 0
         self.privacy.configure(text="RECORDING OFF  ·  Local only", bg="#26354B", fg=TEXT)
         self.reader.reset_lighting()
-        self.probe = Probe(temporal=self.temporal)
+        self.probe = Probe(temporal=self.temporal, estimate=self.estimate)
         self.memory = GridMemory() if self.temporal else None
         self.start = monotonic()
         self.capture = cv2.VideoCapture(self.device)
@@ -500,12 +520,20 @@ class Window:
                 status = {"rescan": "State unclear", "provisional": "Checking turn"}.get(
                     sample["decision"], "Uncertain")
                 view = f"{status} · {view}"
-            self.stats.configure(fg=AMBER if self.baseline and not clear else MUTED,
-                                 text=f"{view}\n{faces_seen} {noun}   /   {visible} stickers   /   {fps:.1f} fps")
+            stats = f"{view}\n{faces_seen} {noun}   /   {visible} stickers   /   {fps:.1f} fps"
+            if self.estimate:
+                stats += f"\nGrip {sample['grip']}   ·   Layout {sample['layout']}"
+            self.stats.configure(fg=AMBER if self.baseline and not clear else MUTED, text=stats)
             history = self.probe.model.history
-            self.history.configure(text="  ".join(token for token, _ in history[-8:]) or "—")
-            if history:
-                self.latest.configure(text=history[-1][1])
+            tokens = [token for token, _ in history[-8:]]
+            latest = history[-1][1] if history else ""
+            if sample.get("history_gap"):
+                gap = self.probe.tracker.gap_index
+                tokens = ["…"] + [token for token, _ in history[max(gap, len(history)-7):]]
+                if gap == len(history):
+                    latest = "Layout recovered · moves unclear"
+            self.history.configure(text="  ".join(tokens) or "—")
+            self.latest.configure(text=latest)
             self.timer = self.root.after(1, self.tick)
         except Exception:
             self.stop("Preview stopped because tracking failed. Check the terminal.")
@@ -559,12 +587,13 @@ def main():
     parser.add_argument("--scan", action="store_true", help="Calibrate and read a solved or scrambled cube")
     parser.add_argument("--baseline", action="store_true", help="Guide four manual test steps with Next step or Space")
     parser.add_argument("--temporal", action="store_true", help="Try the experimental tracker with a guided scan")
+    parser.add_argument("--estimate", action="store_true", help="Recover layouts independently of turn history")
     args = parser.parse_args()
-    if args.temporal and not args.scan:
-        parser.error("--temporal needs --scan for calibrated color votes")
+    if (args.temporal or args.estimate) and not args.scan:
+        parser.error("--temporal and --estimate need --scan for calibrated color votes")
     reader = GridReader(cuda=args.cuda)
     window = Window(tk.Tk(), reader, args.device, guided=args.scan, baseline=args.baseline,
-                    temporal=args.temporal)
+                    temporal=args.temporal, estimate=args.estimate)
     try:
         window.root.mainloop()
     finally:
