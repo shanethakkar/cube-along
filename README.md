@@ -22,13 +22,24 @@ On six previously annotated frames the fitted cells correctly labeled 26/30 stic
 
 ## Check a webcam locally
 
-After installing tracking dependencies and downloading the face model, run the probe on a desktop with Tk and Pillow's ImageTk support. For the CUDA setup below, use `local-data/gpu/bin/python` in place of `.venv/bin/python` and add `--cuda`.
+After installing tracking dependencies and downloading the face model, run the probe on a desktop with Tk and Pillow's ImageTk support. For the CUDA setup below, use `local-data/gpu/bin/python` in place of `.venv/bin/python` and add `--cuda`. The camera stays off until you click **Start camera**. The preview uses the center of the image without mirroring. Use an ordinary 3×3 with the [standard center colors](#starting-from-a-six-face-scan).
+
+### Free rotation for a solved cube
+
+```bash
+.venv/bin/python -m cubealong.probe --device 0 --rotate --baseline --estimate
+.venv/bin/python -m unittest discover -s tests -p 'test_webcam.py'
+```
+
+Slowly rotate the whole **solved** cube in any order. Tilt it to show the top and bottom. Keep the layers fixed. Several faces can register together. A green outline means a face looks uniform. The swatches below the preview fill in after repeated readings. Click a swatch to retake that color. If a color stays blank, briefly give the camera a clearer view of that face away from glare.
+
+Check all six swatches, then confirm the cube is solved to begin the turn check. This mode learns the colors and assumes a solved layout. It cannot verify a solve or read a scramble. Use **Start over with guided scan** for a scrambled cube or if colors are hard to distinguish. Switching modes clears the current scan. Both modes keep calibration in memory and leave recording off.
+
+### Guided scan for a solved or scrambled cube
 
 ```bash
 .venv/bin/python -m cubealong.probe --device 0 --scan
 ```
-
-The camera stays off until you click **Start camera**. The preview uses the center of the image without mirroring. Use an ordinary 3×3 with the [standard center colors](#starting-from-a-six-face-scan). Start solved or scrambled.
 
 1. Start with white toward the camera and blue on top. For each prompt, show the requested center with the indicated neighbor above it. Rotate the whole cube without twisting a layer. Keep the face upright and visible. The outline follows the face and captures it automatically after a short steady view. Amber dots point to unclear readings.
 2. Repeat for all six sides. Compare the six small grids with your cube. Click a grid to retake just that face. The app requires a physically possible state. A legal scan can still be wrong.
@@ -37,7 +48,7 @@ The camera stays off until you click **Start camera**. The preview uses the cent
 
 If the outline never appears, click **Use fixed guide**. Line up a sticker under each dot and press **C** to capture the face. Press **A** to restore automatic capture.
 
-Omit `--scan` for a quicker check that assumes a solved cube and uses preset lighting profiles. The guided scan measures all six center colors for the current session. If two or more white stickers agree that the lighting has shifted, the calibrated reader can retry unclear pixels on that face. It samples four strips around each center to avoid logos, both during scanning and when checking turns. A large logo or glare across the rim may still interfere. See the [webcam experiments](COMPARISON.md#slow-webcam-turns) for results and limitations.
+Omit both `--scan` and `--rotate` for a quicker check that assumes a solved cube and uses preset lighting profiles. The guided scan measures all six center colors for the current session. If two or more white stickers agree that the lighting has shifted, the calibrated reader can retry unclear pixels on that face. It samples four strips around each center to avoid logos, both during scanning and when checking turns. A large logo or glare across the rim may still interfere. See the [webcam experiments](COMPARISON.md#slow-webcam-turns) for results and limitations.
 
 The middle panel shows the estimated 54-sticker layout after the tracker finds your grip. **Your view** assumes a front-facing camera opposite you, with a slightly raised viewpoint to reveal the top and right edges. **Camera view** shows the side facing the lens, in the same orientation as the preview. The three center labels below the model always refer to your grip. The model follows observed changes of grip and animates a layer once a move is confirmed.
 

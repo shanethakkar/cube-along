@@ -5,7 +5,7 @@ from collections import deque
 import cv2
 import numpy as np
 
-from .faces import CENTERS, SQUARE
+from .faces import CENTERS, PRIMARY_AREA, SQUARE
 from .scan import TOP, read_scan
 
 NAMES = dict(U="white", R="red", F="green", D="yellow", L="orange", B="blue")
@@ -238,3 +238,85 @@ class GuidedScan:
         except ValueError as error:
             return corners, str(error)
         return None, ""
+
+
+# Narrower than check_center because the user hasn't named the face.
+# Leave gaps for shaded orange vs red and washed-out yellow vs white.
+SOLVED_RANGES = {
+    "R": (-13, 2, 155), "L": (8, 19, 155), "D": (22, 40, 85),
+    "F": (48, 89, 120), "B": (96, 132, 120),
+}
+
+
+def uniform_face(image, corners):
+    """Estimate one solved face from sticker interiors in any orientation."""
+    h, w = image.shape[:2]
+    corners = np.ascontiguousarray(corners, np.float32)
+    if (not cv2.isContourConvex(corners) or np.any(corners < 0)
+            or np.any(corners >= [w, h])):
+        return None
+    area = cv2.contourArea(corners, oriented=True)
+    edges = corners - np.roll(corners, 1, axis=0)
+    if area < max(h*w*PRIMARY_AREA, .25*np.max(np.sum(edges**2, axis=1))):
+        return None
+
+    cells = np.uint8(np.median(patches(image, corners, scanning=True), axis=1))
+    hue, sat, value = cv2.cvtColor(cells[None], cv2.COLOR_BGR2HSV)[0].astype(int).T
+    hue[hue > 155] -= 180
+    labels = np.full(9, "?")
+    labels[(sat < 48) & (value > 130)] = "U"
+    for name, (lo, hi, minimum) in SOLVED_RANGES.items():
+        labels[(lo <= hue) & (hue <= hi) & (sat >= minimum) & (value > 65)] = name
+    face = str(labels[4])
+    same = labels == face
+    if face == "?" or same.sum() < 7 or np.any(~same & (labels != "?")):
+        return None
+    return face, np.median(cells[same], axis=0)
+
+
+class RotationScan:
+    """Learn a palette for an explicitly solved start, without orienting grids."""
+
+    def __init__(self):
+        self.readings = {}
+        self.recent = {f: deque(maxlen=16) for f in ORDER}
+        self.palette = None
+        self.error = ""
+        self.last_visible = None
+
+    def retake(self, face):
+        del self.readings[face]
+        self.recent[face].clear()
+        self.palette = None
+        self.error = ""
+        self.last_visible = None
+
+    def observe(self, ms, image, detections):
+        if self.palette is not None or self.error:
+            return []
+        outlines = []
+        for _, corners in detections:
+            result = uniform_face(image, corners)
+            if result is None:
+                continue
+            face, color = result
+            self.last_visible = ms
+            outlines.append(corners)
+            if face in self.readings:
+                continue
+            recent = self.recent[face]
+            if recent and ms <= recent[-1][0]:
+                continue
+            recent.append((ms, color))
+            # Require independent views close in time and color. Position
+            # and roll can change continuously as the whole cube rotates.
+            matches = [(t, c) for t, c in recent
+                       if ms-t <= 500 and np.max(abs(c-color)) < 30]
+            if len(matches) >= 3 and ms-matches[0][0] >= 100:
+                self.readings[face] = np.median([c for _, c in matches], axis=0)
+        if len(self.readings) == len(ORDER):
+            try:
+                self.palette = Palette({f: [c]*9 for f, c in self.readings.items()})
+            except ValueError as exc:
+                self.error = str(exc)
+        return outlines

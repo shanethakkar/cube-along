@@ -12,7 +12,7 @@ if not all(importlib.util.find_spec(m) for m in ("numpy", "cv2", "PIL")):
 import cv2
 import numpy as np
 
-from cubealong.calibration import GUIDE, ORDER, GuidedScan, Palette
+from cubealong.calibration import GUIDE, ORDER, GuidedScan, Palette, RotationScan
 from cubealong.faces import SQUARE, read_face, read_grids
 from cubealong.geometry import COLORS, SOLVED, TURNS, moved
 from cubealong.pose import ROTATIONS
@@ -42,6 +42,85 @@ def capture(scan, stickers):
 def view(state, rotation):
     rotated = {tuple(rotation @ p): color for p, color in state.items()}
     return measured_faces(sample(0, rotated))
+
+
+class RotationScanTests(unittest.TestCase):
+    def test_two_faces_per_view_arbitrary_order_roll_and_logo(self):
+        scan = RotationScan()
+        left = np.float32([[27, 130], [195, 210], [202, 420], [34, 308]])
+        right = np.float32([[195, 210], [370, 140], [380, 315], [202, 420]])
+        for i, pair in enumerate(("BU", "LF", "RD")):
+            frame = np.zeros((768, 432, 3), np.uint8)
+            for f, corners in zip(pair, (left, right)):
+                patch = image(f*9)[264:504, 96:336]
+                if f == "U":
+                    patch[100:140, 100:140] = 0
+                transform = cv2.getPerspectiveTransform(SQUARE*80, corners)
+                cv2.warpPerspective(patch, transform, (432, 768), frame, borderMode=cv2.BORDER_TRANSPARENT)
+            for j in range(3):
+                detections = [(.9, np.roll(c, j, axis=0)) for c in (left, right)]
+                scan.observe(i*400+j*60, frame, detections)
+            self.assertEqual(len(scan.readings), 2*(i+1))
+        for face in grids(START).values():
+            self.assertEqual(scan.palette.stickers(image(face), GUIDE), face)
+        scan.retake("U")
+        self.assertIsNone(scan.palette)
+        self.assertEqual(len(scan.readings), 5)
+        scan.observe(1050, image("U"*9), [(.9, GUIDE)])
+        self.assertIsNone(scan.palette)
+
+    def test_mixed_faces_unclear_colors_and_stale_or_duplicate_frames(self):
+        scan = RotationScan()
+        ambiguous = image("R"*9)
+        ambiguous[ambiguous.max(axis=2) > 0] = (0, 42, 250)  # shaded orange or red
+        for frame in (ambiguous, image("DDDFFFFFF"), image("RRRRRRRRL"), image("BBBBUBBBB")):
+            for i in range(5):
+                scan.observe(i*60, frame, [(.9, GUIDE)])
+        for ms in (600, 700, 1500, 1500, 1500):
+            scan.observe(ms, image("U"*9), [(.9, GUIDE)]*3)
+        self.assertFalse(scan.readings)
+        self.assertIsNone(scan.palette)
+
+    @unittest.skipUnless(os.environ.get("DISPLAY") and importlib.util.find_spec("tkinter"),
+                         "Tk display unavailable")
+    @patch("cubealong.probe.cv2.VideoCapture")
+    def test_rotation_window_review_retake_and_guided_fallback(self, camera):
+        import tkinter as tk
+        root = tk.Tk()
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        reader = Mock()
+        reader.detect.return_value = [(.9, GUIDE)]
+        camera.return_value.read.return_value = (True, image("F"*9))
+        window = Window(root, reader, 0, rotate=True, estimate=True, baseline=True)
+        camera.assert_not_called()
+        window.toggle()
+        window.auto_mode()
+        window.accept()
+        self.assertIsInstance(window.scan, RotationScan)
+        self.assertEqual(str(window.record["state"]), "disabled")
+        window.switch.invoke()
+        self.assertEqual(window.scan.face, "U")
+        window.switch.invoke()
+        for i, face in enumerate("ULBDRF"):
+            for j in range(3):
+                window.scan_frame(image(face*9), i*300+j*60)
+        self.assertEqual(window.status["text"], "Review colors")
+        self.assertIsNone(window.palette)
+        window.retake(SimpleNamespace(x=24, y=548))
+        window.accept()
+        self.assertIsNone(window.palette)
+        for j in range(3):
+            window.scan_frame(image("F"*9), 2000+j*60)
+        window.action.invoke()
+        self.assertEqual(window.probe.start, SOLVED)
+        self.assertIsNotNone(window.palette)
+        self.assertIsNone(window.scan)
+        self.assertEqual(str(window.record["state"]), "normal")
+        self.assertFalse(window.switch.winfo_manager())
+        window.stop()
+        self.assertIsNone(window.palette)
+        camera.return_value.release.assert_called_once()
 
 
 class CalibrationTests(unittest.TestCase):

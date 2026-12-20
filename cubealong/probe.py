@@ -8,7 +8,7 @@ import cv2
 from PIL import Image, ImageDraw
 
 from .bridge import GridMemory
-from .calibration import GUIDE, NAMES, ORDER, GuidedScan
+from .calibration import GUIDE, NAMES, ORDER, GuidedScan, RotationScan
 from .estimation import StateTracker, sticker_map
 from .faces import CENTERS, GridReader, project_grid
 from .geometry import COLORS, SOLVED, moved
@@ -215,11 +215,13 @@ class Probe:
 
 
 class Window:
-    def __init__(self, root, reader, device, *, guided=False, baseline=False, temporal=False, estimate=False):
+    def __init__(self, root, reader, device, *, guided=False, rotate=False, baseline=False,
+                 temporal=False, estimate=False):
         import tkinter as tk
         self.root, self.reader, self.device = root, reader, device
         self.capture = self.timer = None
-        self.guided = guided
+        self.guided = guided or rotate
+        self.rotate = rotate
         self.baseline = baseline
         self.estimate = estimate
         self.temporal = temporal or estimate
@@ -248,14 +250,21 @@ class Window:
 
         label("CUBEALONG    /    CAMERA CHECK", 12, MINT, True)
         self.status = label("Camera off", 23, TEXT, True)
-        self.hint = label("Start with a solved or scrambled cube. Scan six faces without turning a layer."
-                          if guided else "Start with a solved cube. The preview uses the center of the image.", 15)
+        if rotate:
+            intro = "Start solved. Slowly rotate the whole cube to show all six colors in any order."
+        elif guided:
+            intro = "Start with a solved or scrambled cube. Scan six faces without turning a layer."
+        else:
+            intro = "Start with a solved cube. The preview uses the center of the image."
+        self.hint = label(intro, 15)
         self.stats = label("", 12, MUTED)
         self.caption = label("ESTIMATED TURNS", 11, MUTED, True)
         self.history = label("—", 18, MINT, True)
         self.latest = label("", 12, MUTED)
         self.action = tk.Button(side, command=self.accept, bg=MINT, fg=BG,
                                 font=("DejaVu Sans", 13, "bold"), pady=6)
+        self.switch = tk.Button(side, command=self.switch_scan, bg=TEXT, fg=BG,
+                                font=("DejaVu Sans", 12), pady=4)
         controls = tk.Frame(side, bg=BG)
         controls.pack(side="bottom", fill="x", pady=(12, 0))
         style = dict(font=("DejaVu Sans", 12, "bold"), fg=BG, pady=9)
@@ -326,23 +335,47 @@ class Window:
             return
         index = (event.x - 9)//54
         if 0 <= index < 6 and ORDER[index] in self.scan.readings:
-            self.scan.select(ORDER[index])
+            if isinstance(self.scan, RotationScan):
+                self.scan.retake(ORDER[index])
+            else:
+                self.scan.select(ORDER[index])
             self.stats.configure(text="")
             self.show_scan()
 
     def auto_mode(self, event=None):
-        if self.scan is not None and self.scan.face is not None:
+        if isinstance(self.scan, GuidedScan) and self.scan.face is not None:
             self.automatic = True
             self.scan.select(self.scan.face)
             self.show_scan()
 
+    def switch_scan(self):
+        self.rotate = not self.rotate
+        self.begin_scan()
+
+    def begin_scan(self):
+        self.automatic = True
+        self.stats.configure(text="")
+        self.video.delete("outline")
+        if self.rotate:
+            self.scan = RotationScan()
+            self.switch.configure(text="Start over with guided scan")
+        else:
+            self.scan = GuidedScan()
+            self.scan.select("U")
+            self.switch.configure(text="Solved cube? Start over with free rotation")
+        self.switch.pack(side="bottom", fill="x", pady=2)
+        self.action.configure(command=self.accept)
+        self.action.pack(side="bottom", fill="x", pady=(4, 6))
+        self.show_scan()
+
     def accept(self, event=None):
         if self.scan is None:
             return
-        if self.scan.face is None:
+        if isinstance(self.scan, RotationScan) or self.scan.face is None:
             if self.scan.palette is None:
                 return
-            self.probe = Probe(self.scan.scan, temporal=self.temporal, estimate=self.estimate)
+            start = None if isinstance(self.scan, RotationScan) else self.scan.scan
+            self.probe = Probe(start, temporal=self.temporal, estimate=self.estimate)
             self.panel.reset(waiting=True)
             self.record.configure(state="normal")
             self.privacy.configure(text="RECORDING OFF  ·  Click Record to save", fg=AMBER)
@@ -351,6 +384,7 @@ class Window:
             self.scan = None
             self.start = monotonic()
             self.action.pack_forget()
+            self.switch.pack_forget()
             self.caption.configure(text="TURNS IN YOUR GRIP")
             self.history.configure(text="—")
             self.latest.configure(text="")
@@ -381,6 +415,9 @@ class Window:
         self.caption.configure(text="")
         self.history.configure(text="")
         self.latest.configure(text="Click a face below the preview to retake it.")
+        if isinstance(scan, RotationScan):
+            self.show_rotation()
+            return
         if scan.face is not None:
             face = scan.face
             self.status.configure(text=f"{NAMES[face].capitalize()} center", fg=TEXT)
@@ -417,9 +454,44 @@ class Window:
                 canvas.create_rectangle(a, b, a+14, b+14, outline="", tags="scan",
                                         fill="#%02x%02x%02x" % tuple(map(int, rgb)))
 
+    def show_rotation(self):
+        scan, canvas = self.scan, self.video
+        ready = scan.palette is not None
+        self.status.configure(text="Review colors" if ready else "Rotate freely", fg=MINT if ready else TEXT)
+        self.hint.configure(text=scan.error or (
+            "Check the six colors below. Continue only if your cube is still solved." if ready else
+            "Slowly rotate your solved cube in any order. Tilt to show the top and bottom. Keep layers fixed."))
+        self.action.configure(text="Cube is solved · Check a turn  ·  C" if ready else "Waiting for six colors",
+                              state="normal" if ready else "disabled")
+        self.latest.configure(text="Click a captured color to sample it again.")
+        canvas.create_rectangle(0, 490, 342, 608, fill=BG, outline="", tags="scan")
+        canvas.create_text(171, 508, text=f"{len(scan.readings)} of 6 colors captured",
+                           fill=TEXT, font=("DejaVu Sans", 11), tags="scan")
+        for i, face in enumerate(ORDER):
+            x = 9 + 54*i
+            color = scan.readings.get(face)
+            fill = "#2A3440" if color is None else "#%02x%02x%02x" % tuple(map(int, color[::-1]))
+            canvas.create_rectangle(x+4, 527, x+44, 567, fill=fill, outline="", tags="scan")
+            canvas.create_text(x+24, 581, text=NAMES[face], fill=MUTED if color is None else TEXT,
+                               font=("DejaVu Sans", 9), tags="scan")
+
     def scan_frame(self, image, ms):
         scan = self.scan
         self.video.delete("outline")
+        if isinstance(scan, RotationScan):
+            if scan.palette is not None or scan.error:
+                return
+            before = len(scan.readings)
+            outlines = scan.observe(ms, image, self.reader.detect(image))
+            for corners in outlines:
+                self.video.create_polygon(*(corners*(342/432)).ravel().tolist(), outline=MINT,
+                                          fill="", width=2, tags="outline")
+            self.video.tag_raise("scan")
+            if len(scan.readings) != before:
+                self.show_scan()
+            unclear = scan.last_visible is None or ms-scan.last_visible > 700
+            self.stats.configure(text="Keep fingers clear and slow down a little." if unclear else "", fg=MUTED)
+            return
         if scan.face is None:
             return
         corners = GUIDE
@@ -467,13 +539,7 @@ class Window:
         self.history.configure(text="—")
         self.latest.configure(text="")
         if self.guided:
-            self.automatic = True
-            self.scan = GuidedScan()
-            # Check logo and white-balance issues before the other five sides.
-            self.scan.select("U")
-            self.action.configure(command=self.accept)
-            self.action.pack(side="bottom", fill="x", pady=(4, 6))
-            self.show_scan()
+            self.begin_scan()
         elif self.baseline:
             self.show_step()
         self.tick()
@@ -560,6 +626,7 @@ class Window:
         self.memory = None
         self.panel.reset()
         self.action.pack_forget()
+        self.switch.pack_forget()
         self.video.delete("scan")
         self.video.delete("outline")
         self.caption.configure(text="TURNS IN YOUR GRIP")
@@ -585,14 +652,15 @@ def main():
     parser.add_argument("--device", type=int, default=0)
     parser.add_argument("--cuda", action="store_true")
     parser.add_argument("--scan", action="store_true", help="Calibrate and read a solved or scrambled cube")
+    parser.add_argument("--rotate", action="store_true", help="Calibrate a solved cube in any order")
     parser.add_argument("--baseline", action="store_true", help="Guide four manual test steps with Next step or Space")
     parser.add_argument("--temporal", action="store_true", help="Try the experimental tracker with a guided scan")
     parser.add_argument("--estimate", action="store_true", help="Recover layouts independently of turn history")
     args = parser.parse_args()
-    if (args.temporal or args.estimate) and not args.scan:
-        parser.error("--temporal and --estimate need --scan for calibrated color votes")
+    if (args.temporal or args.estimate) and not (args.scan or args.rotate):
+        parser.error("--temporal and --estimate need --scan or --rotate for calibrated color votes")
     reader = GridReader(cuda=args.cuda)
-    window = Window(tk.Tk(), reader, args.device, guided=args.scan, baseline=args.baseline,
+    window = Window(tk.Tk(), reader, args.device, guided=args.scan, rotate=args.rotate, baseline=args.baseline,
                     temporal=args.temporal, estimate=args.estimate)
     try:
         window.root.mainloop()
