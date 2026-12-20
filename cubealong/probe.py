@@ -39,28 +39,55 @@ def preview(image, faces):
     return picture.resize((342, 608), Image.Resampling.BILINEAR)
 
 
+def visibility(sample, grids):
+    """Report the first missing observation, independently of any requested move."""
+    if not grids:
+        return "No readable grid"
+    if not sample["faces"]:
+        return "Grid geometry unclear"
+    if sample["faces"] == 1:
+        return "Only one face fits"
+    if sample["status"] == "lost":
+        return "Grip unclear"
+    if sample["conflicts"]:
+        return "Colors disagree"
+    if sample["visible"] < 10:
+        return "Too few stickers"
+    return "Clear view"
+
+
 class Probe:
     """Timestamp observations in milliseconds so dropped frames count as gaps."""
 
     def __init__(self):
-        self.tracker = Tracker(1000, [])
+        self.tracker = Tracker(1000, [], require_multiface=True)
         self.counts = Counter()
+        self.views = Counter()
+        self.grids = Counter()
+        self.first_pause = None
         self.locked = False
         self.streak = 0
         self.covered = False
         self.state = SOLVED
         self.moves = []
         self.lost_since = None
+        self.last_ready = None
+        self.last_instruction = None
 
     def step(self, ms, faces):
         sample = self.tracker.step(ms, faces)
+        sample["view"] = visibility(sample, len(faces))
+        self.views[sample["view"]] += 1
+        self.grids[len(faces)] += 1
         decision = sample["decision"]
+        if decision == "rescan" and self.locked and self.first_pause is None:
+            self.first_pause = ms
         self.counts[decision] += 1
         if not self.locked:
             if self.tracker.beam.paths[0] or decision == "rescan":
                 # Ignore apparent turns while the user is still positioning
                 # the solved cube. Never reset this way once tracking starts.
-                self.tracker = Tracker(1000, [])
+                self.tracker = Tracker(1000, [], require_multiface=True)
                 self.streak = 0
             else:
                 self.streak = self.streak + 1 if decision == "ready" else 0
@@ -72,9 +99,13 @@ class Probe:
             self.moves.append(event["move"])
             self.state = moved(self.state, event["move"])
             self.covered = False
+            self.last_ready = None
         if decision == "rescan":
             return sample, "Tracking paused", "Return the cube to solved and restart the check."
+        # Keep the instruction legible through brief dropouts. The live
+        # visibility label and amber indicator still reflect each frame.
         if sample["status"] == "lost":
+            self.last_ready = None
             if self.lost_since is None:
                 self.lost_since = ms
             if ms - self.lost_since >= 300 and len(self.moves) >= 2 and self.state == SOLVED:
@@ -82,18 +113,26 @@ class Probe:
             return sample, "View lost", "Show two or three faces again and hold still."
         self.lost_since = None
         if decision == "uncertain":
-            return sample, "Uncertain", "Hold still and expose more stickers."
+            if self.last_ready is not None and ms-self.last_ready < 250:
+                return sample, *self.last_instruction
+            return sample, "Uncertain", "Hold still. Show two faces with your fingers clear of the stickers."
         if decision == "provisional":
+            self.last_ready = None
             return sample, "Checking a turn", "Hold the cube steady for a moment."
+        self.last_ready = ms
+        self.last_instruction = self.instruction()
+        return sample, *self.last_instruction
+
+    def instruction(self):
         if not self.moves:
-            return sample, "Grip found", "Turn any one face a quarter turn. Pause so we can check it."
+            return "Grip found", "Turn any one face a quarter turn. Pause so we can check it."
         if len(self.moves) == 1:
-            return sample, "Turn detected", "Turn the same face back, then hold still."
+            return "Turn detected", "Turn the same face back, then hold still."
         if self.state != SOLVED:
-            return sample, "Still scrambled", "Undo the last turn or restart with a solved cube."
+            return "Still scrambled", "Undo the last turn or restart with a solved cube."
         if not self.covered:
-            return sample, "Back to solved", "Cover the cube for one second. Uncover it without turning a layer."
-        return sample, "View recovered", "Check the dots and moves against your cube. Stop when finished."
+            return "Back to solved", "Cover the cube for one second. Uncover it without turning a layer."
+        return "View recovered", "Check the dots and moves against your cube. Stop when finished."
 
 
 class Window:
@@ -170,7 +209,7 @@ class Window:
             self.hint.configure(text=hint)
             fps = self.probe.counts.total()/max(.001, monotonic()-self.start)
             faces_seen, visible = sample["faces"], sample.get("visible", 0)
-            self.stats.configure(text=f"{faces_seen} faces   /   {visible} stickers   /   {fps:.1f} fps")
+            self.stats.configure(text=f"{sample['view']}\n{faces_seen} faces   /   {visible} stickers   /   {fps:.1f} fps")
             self.history.configure(text="  ".join(self.probe.moves[-8:]) or "—")
             self.timer = self.root.after(1, self.tick)
         except Exception:
@@ -185,6 +224,8 @@ class Window:
             self.capture.release()
             self.capture = None
             print("Camera off.", dict(self.probe.counts), "Confirmed", self.probe.moves, flush=True)
+            print("Readable grids per frame", dict(self.probe.grids), "Views", dict(self.probe.views),
+                  "Grip found", self.probe.locked, "First pause (ms)", self.probe.first_pause, flush=True)
         self.video.itemconfigure(self.item, image="")
         self.photo = None
         self.status.configure(text="Camera off", fg=TEXT)

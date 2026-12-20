@@ -12,12 +12,53 @@ import numpy as np
 
 from cubealong.compare import compare, offline_moves
 from cubealong.geometry import SOLVED, moved
-from cubealong.probe import Probe, Window, center_view, preview
+from cubealong.probe import Probe, Window, center_view, preview, visibility
 from cubealong.tracking import measured_faces
 from test_tracking import HEADER, sample
 
 
 class ProbeTests(unittest.TestCase):
+    def test_cropped_webcam_pose_can_recover_a_second_face(self):
+        from cubealong.pose import fit_pose
+        # Synthetic front and right faces with noisy corner estimates.
+        faces = measured_faces(sample(0, SOLVED))[:2]
+        faces[0].corners[:] = [[101, 341], [240, 340], [254, 516], [96, 478]]
+        faces[1].corners[:] = [[238, 364], [319, 286], [322, 422], [252, 512]]
+        self.assertEqual(len(fit_pose(faces, (768, 432)).faces), 1)
+        reading, _, _ = Probe().step(0, faces)
+        self.assertEqual(reading["faces"], 2)
+        self.assertEqual(reading["view"], "Clear view")
+
+    def test_single_face_cannot_build_a_pending_turn_or_trigger_rescan(self):
+        probe = Probe()
+        solved = measured_faces(sample(0, SOLVED))
+        for i in range(10):
+            probe.step(i*40, solved)
+        self.assertTrue(probe.locked)
+        one = measured_faces(sample(0, moved(SOLVED, "R"), one=True))
+        for i in range(10, 90):
+            reading, title, _ = probe.step(i*40, one)
+            self.assertEqual(reading["decision"], "uncertain")
+            self.assertEqual(reading["pending"], [])
+        self.assertEqual(title, "Uncertain")
+        for i in range(90, 96):
+            _, title, _ = probe.step(i*40, solved)
+        self.assertEqual(title, "Grip found")
+        self.assertEqual(probe.moves, [])
+
+    def test_visibility_diagnostics_keep_missing_and_conflicting_views_separate(self):
+        probe = Probe()
+        for i, faces in enumerate(([], measured_faces(sample(1, SOLVED, one=True)),
+                                   measured_faces(sample(2, SOLVED)))):
+            probe.step(i*40, faces)
+        self.assertEqual(probe.views, {"No readable grid": 1, "Only one face fits": 1, "Clear view": 1})
+        self.assertEqual(probe.grids, {0: 1, 1: 1, 3: 1})
+        self.assertEqual(visibility(dict(faces=0), 2), "Grid geometry unclear")
+        self.assertEqual(visibility(dict(faces=2, status="lost"), 2), "Grip unclear")
+        view = dict(faces=2, status="uncertain", conflicts=2, visible=12)
+        self.assertEqual(visibility(view, 2), "Colors disagree")
+        self.assertEqual(visibility(dict(view, conflicts=0, visible=9), 2), "Too few stickers")
+
     def test_grip_inverse_undo_and_cover(self):
         probe = Probe()
         solved = measured_faces(sample(0, SOLVED))

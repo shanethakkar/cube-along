@@ -249,8 +249,9 @@ class Confirmations:
 class Tracker:
     """One forward step per sample, with no future observations or lesson input."""
 
-    def __init__(self, fps, scramble, scan=None):
+    def __init__(self, fps, scramble, scan=None, *, require_multiface=False):
         self.fps = fps
+        self.require_multiface = require_multiface
         self.beam = MoveBeam(initial_state(scramble, scan))
         self.grip = Grip()
         self.confirmations = Confirmations(fps)
@@ -260,8 +261,21 @@ class Tracker:
         ms = index*1000/self.fps
         beam = self.beam
         pose = fit_pose(faces, (768, 432))
-        reading = self.grip.follow(pose, ms, beam.states[0])
+        if self.require_multiface and len(faces) > 1 and (pose is None or len(pose.faces) < 2):
+            # A center crop of a landscape webcam can have a longer focal
+            # length in pixels than the portrait recordings.
+            alternate = fit_pose(faces, (768, 432), focal=960)
+            if alternate is not None and len(alternate.faces) >= 2:
+                pose = alternate
         sample = {"frame": index, "faces": len(pose.faces) if pose else 0, "status": "lost"}
+        if self.require_multiface and pose is not None and (
+                len(pose.faces) < 2 or np.count_nonzero(pose.colors) < 10):
+            # Sparse observations can accumulate into a spurious turn before
+            # the confirmation gate sees a clear view. Keep the last grip.
+            sample.update(status="uncertain", visible=int(np.count_nonzero(pose.colors)), conflicts=0)
+            reading = None
+        else:
+            reading = self.grip.follow(pose, ms, beam.states[0])
         if reading is not None:
             before = beam.paths[0]
             beam.update(index, reading.colors)
