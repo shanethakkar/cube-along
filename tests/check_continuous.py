@@ -9,10 +9,10 @@ import numpy as np
 from cubealong.estimation import StateTracker, sticker_map
 from cubealong.motion import Flow
 from cubealong.scan import TOP, face_points
-from cubealong.recovery import Recovery, readings
-from cubealong.teacher import DEV, FRESH, TEST
+from cubealong.recovery import Recovery, evidence
+from cubealong.teacher import BURSTS, DEV, FRESH, TEST
 from cubealong.tracking import load_grids, measured_faces
-from cubealong.turns import predictions, triggers
+from cubealong.turns import predictions
 
 
 def baseline(times, rows, start):
@@ -34,22 +34,19 @@ def baseline(times, rows, start):
     return layouts, updates
 
 
-def replay(times, observations, start, motion, prob):
-    tracker = Recovery(start)
-    fired = set(triggers(times, motion))
-    # Lower activity can open a branch with a strong preference for no change.
-    weak = {i for i in range(1, len(motion)) if motion[i-1] < .15 <= motion[i]}
+def replay(times, observations, start, motion, prob, *, partial=False, rapid=False, width=None):
+    tracker = Recovery(start, partial=partial, rapid=rapid, width=width)
     layouts, updates = [], []
-    for i, (ms, views) in enumerate(zip(times, observations, strict=True)):
-        extra = i in weak and ms-tracker.last_branch >= 180 and i not in fired
-        update = tracker.step(ms, views, prob[i] if i in fired or extra else None, extra)
+    stream = zip(times, observations, motion, prob, strict=True)
+    for i, (ms, (views, patterns), activity, scores) in enumerate(stream):
+        update = tracker.camera(ms, views, patterns, activity, scores)
         layouts.append(tracker.states[0].copy())
         if update is not None:
             updates.append((i, update, tracker.revised))
     return np.stack(layouts), updates
 
 
-def assess(times, layouts, updates, events, states):
+def assess(times, layouts, updates, events, states, observations=None):
     # Allow clock uncertainty and exclude crowded boundaries.
     counts = Counter()
     previous_exact = None
@@ -62,13 +59,22 @@ def assess(times, layouts, updates, events, states):
             counts["after_rescan"] += 1
         exact = np.array_equal(layouts[end], states[i+1])
         counts["exact"] += int(exact)
+        if i and events[i-1] >= times[0] and event-events[i-1] < 280:
+            counts["rapid"] += 1
+            counts["rapid_exact"] += int(exact)
+        if observations is not None:
+            views, patterns = observations[end]
+            if len(views) != 1 and (len(views) or patterns):
+                counts["partial"] += 1
+                counts["partial_exact"] += int(exact)
         if exact and previous_exact is False:
             counts["returns"] += 1
         previous_exact = exact
     for i, update, revised in updates:
         if revised:
             counts["revisions"] += 1
-        lo, hi = np.searchsorted(events, [times[i]-80, times[i]+80])
+        lo = np.searchsorted(events, times[i]-80)
+        hi = np.searchsorted(events, times[i]+80, side="right")
         counts["updates"] += 1
         current = np.searchsorted(events, times[i], side="right")
         counts["at_time"] += int(np.array_equal(states[current], update))
@@ -76,8 +82,10 @@ def assess(times, layouts, updates, events, states):
     return counts
 
 
-def compare(root, grids, keys, model, activity, device):
-    totals = {mode: Counter() for mode in ("baseline", "timing", "direction", "identity")}
+def compare(root, grids, keys, model, activity, device, batch=False):
+    modes = (("identity", "wide", "partial", "rapid", "combined") if batch else
+             ("baseline", "timing", "direction", "identity"))
+    totals = {mode: Counter() for mode in modes}
     for key, digest, prob, motion, _ in predictions(root, keys, model, activity, device):
         header, rows = load_grids(grids/(key+".jsonl"))
         times = np.array([r["frame"]*1000/header["fps"] for r in rows])
@@ -86,16 +94,19 @@ def compare(root, grids, keys, model, activity, device):
                     not np.allclose(times, data["times"])):
                 raise ValueError("Mismatched measurements")
             start = data["states"][0]
-        observations = [readings(measured_faces(r)) for r in rows]
+        observations = [evidence(measured_faces(r)) for r in rows]
         direction = np.tile(prob.reshape(-1, 6, 2).mean(1), (1, 6))
-        for mode, scores in (("baseline", None), ("timing", np.full_like(prob, 1/12)),
-                             ("direction", direction), ("identity", prob)):
-            if scores is None:
+        for mode in modes:
+            if mode == "baseline":
                 layouts, updates = baseline(times, rows, start)
             else:
-                layouts, updates = replay(times, observations, start, motion, scores)
+                scores = {"timing": np.full_like(prob, 1/12), "direction": direction}.get(mode, prob)
+                layouts, updates = replay(times, observations, start, motion, scores,
+                                          partial=mode in ("partial", "combined"),
+                                          rapid=mode in ("rapid", "combined"),
+                                          width=1024 if mode == "wide" else None)
             with np.load(root/key/"sequence.npz") as data:
-                result = assess(times, layouts, updates, data["events"], data["states"])
+                result = assess(times, layouts, updates, data["events"], data["states"], observations)
             totals[mode].update(result)
             print(key, mode, dict(result), flush=True)
     for mode, counts in totals.items():
@@ -109,7 +120,8 @@ if __name__ == "__main__":
     parser.add_argument("model", type=Path)
     parser.add_argument("activity", type=Path)
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cuda")
-    parser.add_argument("--split", choices=("dev", "test", "fresh"), default="dev")
+    parser.add_argument("--batch", action="store_true", help="Compare partial and rapid modes separately and together")
+    parser.add_argument("--split", choices=("dev", "test", "fresh", "bursts"), default="dev")
     args = parser.parse_args()
-    keys = dict(dev=DEV, test=TEST, fresh=FRESH)[args.split]
-    compare(args.root, args.grids, keys, args.model, args.activity, args.device)
+    keys = dict(dev=DEV, test=TEST, fresh=FRESH, bursts=BURSTS)[args.split]
+    compare(args.root, args.grids, keys, args.model, args.activity, args.device, args.batch)

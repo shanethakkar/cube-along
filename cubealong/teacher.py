@@ -19,6 +19,7 @@ TRAIN = "0565 4477 4990 4a46 4c13 4e8d 513b 581d 5dca 64b5 650b 9d59".split()
 DEV = ["bef", "6eb1", "7dfc"]
 TEST = ["813f", "872d", "8a74", "9a74"]
 FRESH = ["ae22", "c228", "c5cc"]
+BURSTS = ["ca3e", "daa1", "e0ee"]
 
 
 def states_after(start, moves):
@@ -224,7 +225,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("grids", type=Path)
     parser.add_argument("dest", type=Path)
-    parser.add_argument("keys", nargs="+", choices=TRAIN+DEV+TEST+FRESH+["manifest"])
+    parser.add_argument("keys", nargs="+", choices=TRAIN+DEV+TEST+FRESH+BURSTS+["manifest"])
     parser.add_argument("--root", type=Path, default=Path("local-data/cubed-v1/captures"))
     parser.add_argument("--private", type=Path, help="Optional trusted local training marks")
     args = parser.parse_args()

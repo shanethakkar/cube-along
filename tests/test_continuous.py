@@ -12,15 +12,15 @@ import numpy as np
 
 from cubealong.corner_marks import MARKS, rigid_faces
 from cubealong.geometry import SOLVED, moved
-from cubealong.recovery import QUARTERS, Recovery, readings
-from cubealong.teacher import DEV, FRESH, TEST, TRAIN, states_after
+from cubealong.recovery import QUARTERS, Recovery, TurnGate, evidence, pattern_cost, readings
+from cubealong.teacher import BURSTS, DEV, FRESH, TEST, TRAIN, states_after
 from cubealong.tracking import ACTIONS, initial_state
 from test_intelligence import faces
 
 
 class CornerTests(unittest.TestCase):
     def test_rigid_labels_and_split(self):
-        self.assertEqual(len(set(TRAIN+DEV+TEST+FRESH)), 22)
+        self.assertEqual(len(set(TRAIN+DEV+TEST+FRESH+BURSTS)), 25)
         self.assertEqual(set(key for key, _, _ in MARKS), set(TRAIN))
         for key, index, marks in MARKS:
             with self.subTest(key=key, index=index):
@@ -83,6 +83,71 @@ class RecoveryTests(unittest.TestCase):
         np.testing.assert_array_equal(revised[0], self.top)
         np.testing.assert_array_equal(first, self.right)
 
+    def test_centerless_cube_keeps_geometry_but_cannot_issue_an_update(self):
+        observed = faces(moved(moved(SOLVED, "R"), "U'"))
+        for face in observed:
+            face.stickers = face.stickers[:4]+"?"+face.stickers[5:]
+        views, patterns = evidence(observed)
+        self.assertEqual(len(views), 0)
+        self.assertEqual(len(patterns), 1)
+        self.assertEqual(patterns[0][0].shape, (24, 24))
+        goal = initial_state(["R", "U'"])
+        scores = pattern_cost(np.stack([goal, self.right, self.top]), patterns)
+        self.assertEqual(scores[0], 0)
+        self.assertTrue(np.all(scores[1:] > 0))
+        tracker = Recovery(self.right, partial=True)
+        for i in range(10):
+            self.assertIsNone(tracker.camera(i*35, views, patterns, 1., self.proposal))
+        np.testing.assert_array_equal(tracker.anchor, self.right)
+        for face in observed:
+            face.projected = True
+        self.assertFalse(evidence(observed)[1])
+
+    def test_detached_plane_can_rank_without_creating_direct_orientation(self):
+        observed = faces(moved(SOLVED, "R"))[:2]
+        observed[1].corners += np.float32([170, 0])
+        views, patterns = evidence(observed)
+        self.assertEqual(len(views), 4)
+        self.assertEqual(len(patterns), 1)
+        self.assertEqual(patterns[0][0].shape, (4, 8))
+        self.assertEqual(pattern_cost(self.right[None], patterns)[0], 0)
+
+    def test_roll_corroboration_needs_a_unique_overlap_and_expires(self):
+        observed = faces(moved(moved(SOLVED, "R"), "U'"))
+        partial = readings(observed[:1])
+        direct = readings(observed)[0]
+        tracker = Recovery(self.right, partial=True)
+        self.assertIsNone(tracker.step(0, partial))
+        verified, = tracker.corroboration(direct)
+        self.assertEqual(np.count_nonzero(verified[1]), 9)
+        self.assertFalse(list(tracker.corroboration(np.zeros_like(direct))))
+        tracker.step(181, [])
+        self.assertFalse(list(tracker.corroboration(direct)))
+        uniform = readings(faces(SOLVED, one=True))
+        tracker.step(220, uniform)
+        self.assertFalse(list(tracker.corroboration(initial_state([]))))
+
+    def test_sustained_motion_opens_second_turn_and_still_allows_staying_put(self):
+        tracker = Recovery(initial_state([]), partial=True, rapid=True)
+        observed = readings(faces(moved(moved(SOLVED, "R"), "U'")))
+        scores = np.ones(12)/12
+        for i in range(6):
+            self.assertIsNone(tracker.camera(i*34, [], [], 1., scores))
+        self.assertEqual(tracker.branches, 2)
+        self.assertTrue(np.any(np.all(tracker.states == initial_state([]), axis=1)))
+        for i in range(6, 9):
+            result = tracker.camera(i*34, observed, [], 0., scores)
+        np.testing.assert_array_equal(result, initial_state(["R", "U'"]))
+
+    def test_rapid_gate_requires_elapsed_time_and_a_high_pair(self):
+        gate = TurnGate(rapid=True)
+        self.assertEqual(gate.step(0, .9, -np.inf), (False, False))
+        self.assertEqual(gate.step(33, .9, -np.inf), (True, False))
+        self.assertEqual(gate.step(152, .9, 33), (False, False))
+        self.assertEqual(gate.step(153, .9, 33), (False, True))
+        self.assertEqual(gate.step(300, .4, 153), (False, False))
+        self.assertEqual(gate.step(330, .9, 153), (False, False))
+
     def test_time_order_and_beam_bound(self):
         with self.assertRaises(ValueError):
             Recovery(self.right, width=1)
@@ -135,6 +200,23 @@ class TurnTests(unittest.TestCase):
         self.assertEqual(result["at_time"], 1)
         self.assertEqual(result["matched"], 2)
         self.assertEqual(result["revisions"], 1)
+
+    def test_irregular_camera_frames_never_sample_future_crops(self):
+        from check_webcam_recovery import indices
+        times = np.array([0, 51, 130, 150])
+        np.testing.assert_array_equal(indices(times, 3), [[0, 0, 0], [0, 0, 1], [1, 1, 2], [1, 1, 3]])
+
+    def test_rapid_endpoints_require_a_pause_after_the_pair(self):
+        from check_continuous import assess
+        times = np.arange(0, 900, 50)
+        events = np.array([50, 200, 320])
+        states = states_after(initial_state([]), ["R", "F", "U'"])
+        predictions = states[np.searchsorted(events, times, side="right")]
+        obs = [(readings(faces(SOLVED, one=True)), [])]*len(times)
+        counts = assess(times, predictions, [], events, states, obs)
+        self.assertEqual(counts["rapid"], 1)
+        self.assertEqual(counts["rapid_exact"], 1)
+        self.assertEqual(counts["partial_exact"], 1)
 
     def test_predict_without_labels_and_block_train_overlap(self):
         import torch

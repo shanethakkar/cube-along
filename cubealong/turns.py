@@ -10,7 +10,7 @@ from torch.nn import functional as F
 
 from .activity import load_model, samples, windows
 from .perception import block
-from .recovery import QUARTERS
+from .recovery import QUARTERS, TurnGate
 from .teacher import DEV, FRESH, TEST, TRAIN
 from .tracking import PERMUTATIONS
 
@@ -80,13 +80,11 @@ def train(root, path, device, epochs):
 
 def triggers(times, activity):
     """Fire on two consecutive positive frames, re-arm after a quiet interval."""
-    armed = True
-    for i in range(1, len(times)):
-        if activity[i] < .35:
-            armed = True
-        if armed and min(activity[i-1:i+1]) >= .5:
+    gate = TurnGate()
+    for i, (ms, prob) in enumerate(zip(times, activity, strict=True)):
+        strong, _ = gate.step(ms, prob, -np.inf)
+        if strong:
             yield i
-            armed = False
 
 
 def match_events(times, proposed, events, tolerance=133.34):
@@ -106,27 +104,37 @@ def correct(prob, labels):
                      (joint.sum(1).argmax(1) == labels%2).sum(), (prob.argmax(1) == labels).sum()])
 
 
-@torch.inference_mode()
-def predictions(root, keys, path, activity, device):
+def load_pair(path, activity, device):
     checkpoint = torch.load(path, map_location="cpu", weights_only=True)
     net = TurnNet()
     net.load_state_dict(checkpoint["model"])
     net.to(device).eval()
     gate, training = load_model(activity, device)
-    training.update(checkpoint["videos"])
+    return net, gate, training.union(checkpoint["videos"]), checkpoint["counts"]
+
+
+@torch.inference_mode()
+def infer(net, gate, frames, device, history):
+    images = torch.as_tensor(frames, device=device)
+    turns = torch.as_tensor(history(HISTORY), device=device)
+    timing = torch.as_tensor(history(gate.history), device=device)
+    prob = torch.cat([net(images[b]).softmax(1) for b in turns.split(96)]).cpu().numpy()
+    motion = torch.cat([gate(images[b]).sigmoid() for b in timing.split(96)]).cpu().numpy()
+    return prob, motion
+
+
+def predictions(root, keys, path, activity, device):
+    net, gate, training, counts = load_pair(path, activity, device)
     evaluated = set()
     for key in keys:
         with np.load(root/key/"sequence.npz") as data:
             digest = str(data["sha256"])
-            images = torch.as_tensor(data["images"], device=device)
-        indices = torch.as_tensor(windows(len(images), HISTORY), device=device)
+            images = data["images"]
         if digest in training or digest in evaluated:
             raise ValueError("Evaluation overlaps training or another evaluation video")
         evaluated.add(digest)
-        prob = torch.cat([net(images[b]).softmax(1) for b in indices.split(96)]).cpu().numpy()
-        history = torch.as_tensor(windows(len(images), gate.history), device=device)
-        motion = torch.cat([gate(images[b]).sigmoid() for b in history.split(96)]).cpu().numpy()
-        yield key, digest, prob, motion, checkpoint["counts"]
+        prob, motion = infer(net, gate, images, device, lambda h: windows(len(images), h))
+        yield key, digest, prob, motion, counts
 
 
 def score(root, keys, path, activity, device):

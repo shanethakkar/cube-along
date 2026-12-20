@@ -24,6 +24,21 @@ fetch_sample() {
 }
 
 fetch_sample 8f366f4c03f327aff08836922c0c35dc44ca744303f96c36c46c53a43b969147 LICENSES/DATASET.md
+if [[ "${1:-}" == --bursts ]]; then
+  fetch_sample 0c8926951a33ea90e06e2cd6146798cc2be0d49ee583fe2298889fa2cf9215e6 "captures/ca3eeef4aea34589b0bf8a4e05e1227e/cube_session.json"
+  fetch_sample 4dd04d826b7ed5def78ca15e5637997cc11569107a119dfef73a3b2a8772cbe0 "captures/ca3eeef4aea34589b0bf8a4e05e1227e/rights_record.json"
+  fetch_sample c3ecc892d99c606298d7c1ae4c28fde94a78c5ce9e6982ac0056a00518e87ec4 "captures/ca3eeef4aea34589b0bf8a4e05e1227e/scramble.json"
+  fetch_sample d343f844ffce0a45507e2a4988194da908ad97770e51ffa374799437ed05d422 "captures/ca3eeef4aea34589b0bf8a4e05e1227e/video.mp4"
+  fetch_sample df2d8e1b54afd70199fb5e8e51bc691b58c7489507c40dde0ec74065f526d319 "captures/daa15944f95945baaf8ffcfd977a7224/cube_session.json"
+  fetch_sample 11f0cb6a0a414dcdfd60464924d76566aedb5972a231ae503686e29eacefaa84 "captures/daa15944f95945baaf8ffcfd977a7224/rights_record.json"
+  fetch_sample 7532f60ece642b9bf6c183c1ef9a4758bb2f12cf3d16cd4f5052f65782299913 "captures/daa15944f95945baaf8ffcfd977a7224/scramble.json"
+  fetch_sample 68900a64cd24eab557a64c0c9d4f96ef8a4d9a489d16510806d5ce51428b4647 "captures/daa15944f95945baaf8ffcfd977a7224/video.mp4"
+  fetch_sample f1de87e1b11d9ce0fdde7aa4f801174f0033e8f1d79194f1cef29b51b8569447 "captures/e0eedf40b4cf4aabab43acf5249cd86b/cube_session.json"
+  fetch_sample 2d52739a38b785d0fbe26f2aa02c35fc2325efbe580e07df6c890d2a69a9a6c7 "captures/e0eedf40b4cf4aabab43acf5249cd86b/rights_record.json"
+  fetch_sample 3274a2c0fd4d22a39b9418537050cb172753fa67533108f360af5d464e0bd4dc "captures/e0eedf40b4cf4aabab43acf5249cd86b/scramble.json"
+  fetch_sample b06bd90f07c95b35b70b9e76fc7f91a95345458b3396b36211e29b2415f17bfd "captures/e0eedf40b4cf4aabab43acf5249cd86b/video.mp4"
+  exit 0
+fi
 if [[ "${1:-}" == --recovery ]]; then
   fetch_sample b5771d7d2ad5e7834f9b7ba7ad11ea9a00b2ace3a9bb4d8153dc953307526522 "captures/ae228c5e1bd2448c8e282da5926d0af8/cube_session.json"
   fetch_sample a97514d9d459f6d0a1f20653499db8d699195d8c2c196f24e767e52b207f6588 "captures/ae228c5e1bd2448c8e282da5926d0af8/rights_record.json"

@@ -623,3 +623,39 @@ We checked all 54 stickers at the first sample at least 200 ms after a turn when
 For the full turn scores, 46 times across the seven evaluation clips an incorrect checkpoint was followed by a correct one. The gain was uneven. On the fresh clips the same search scored 0/35, 94/120 and 25/44. In the first clip, the correct first turn was still among the candidates at 200 ms, but the leader caught up only after a clearer view around 480 ms. Several rapid turns followed.
 
 We scored emitted changes separately. The existing tracker made 35 changes across seven evaluation videos, all matching at their aligned timestamps. The full-score search proposed 61 provisional changes. Of those, 60 matched at the timestamp and all 61 matched within ±80 ms, allowing for camera and sensor clock uncertainty. Two clips accounted for 55 of the 61 proposals. A correct layout says nothing about which intermediate moves were seen. The webcam continues to use the existing tracker while we investigate the low coverage and test transfer to different setups.
+
+## Partial views and rapid turns
+
+[Reproduce the comparison](README.md#partial-views-and-rapid-turns). Each replay starts once from a known layout. The same detector, camera crops, activity network and quarter-turn classifier feed all five variants. We used three development recordings for the initial changes, then checked the seven recordings from the previous batch. One fast sequence lost the correct candidate at a width of 512. We used the seven replays to choose a wider search and check the verification rules. The three new recordings (`ca3e`, `daa1`, `e0ee`) stayed out of those decisions. They come from the same public collection and solver.
+
+**Partial views.** When centers are hidden, score the visible stickers of connected planes under all 24 cube orientations. A separate measured plane can contribute a capped score across possible rolls even when it fails the joint fit. Projected grids never contribute. An ambiguous earlier view can corroborate stickers seen directly in the current frame only when at least seven agree in one orientation and every other roll conflicts at least twice. This comparison uses the observed colors alone. An update still requires a current unambiguous grip, three compatible observations spanning at least 65 ms, at least 13 repeated stickers and at least three repeated changes. After a long gap, a view with only 14–16 repeated stickers requires a fourth compatible observation and a larger lead over the next candidate.
+
+**Rapid turns.** Sustained activity can open another possible turn after 120 ms, with at least 90 ms since the last search expansion. A weak trigger favors staying put. Reducing the weight of overlapping classifier predictions helps preserve alternative layers. The search keeps half turns available. Estimating the layout after two turns does not establish the order of those turns.
+
+### All 54 stickers correct at the checkpoint
+
+These are internal estimates 200 ms after a logged turn, with the same boundary exclusions as the previous comparison. A rapid checkpoint follows another logged turn by less than 280 ms. The partial subset has some usable sticker evidence and no unique center registration at the checkpoint. The subsets overlap. A later correct checkpoint can follow an earlier loss of tracking.
+
+| Variant | Previous seven | New three | Partial across ten | Rapid across ten |
+| --- | ---: | ---: | ---: | ---: |
+| Previous search, 512 layouts | 236/446 | 47/167 | 156/416 | 70/214 |
+| Capacity alone, 1,024 layouts | 236/446 | 47/167 | 156/416 | 70/214 |
+| Partial views, 1,024 layouts | 348/446 | 135/167 | 313/416 | 161/214 |
+| Rapid turns, 1,024 layouts | 259/446 | 83/167 | 194/416 | 104/214 |
+| Both, 1,024 layouts | 353/446 | 128/167 | 313/416 | 164/214 |
+
+Partial views supplied most of the gain. The combination led on rapid checkpoints overall, while partial handling alone did better on the new recordings, including their rapid subset (69/81 versus 64/81). The combined approach improved every one of the seven earlier clips. On `ae22` it reached 20/35 from 0/35 and still lacked enough evidence for an update.
+
+### Provisional changes
+
+| Variant across ten videos | Proposed | Exact at aligned timestamp | Within ±80 ms |
+| --- | ---: | ---: | ---: |
+| Previous search | 80 | 79 | 80 |
+| Capacity alone | 80 | 79 | 80 |
+| Partial views | 146 | 142 | 145 |
+| Rapid turns | 92 | 88 | 92 |
+| Both | 130 | 125 | 129 |
+
+The combined search emitted no changes on three recordings. On the seven earlier clips, 88 of 89 proposals matched at the timestamp and all 89 matched within the tolerance. On the three new clips those counts were 37 and 40 out of 41. We retained the mismatch in the score. At 21.958 s on `e0ee`, the proposed layout matched the state after move 64. The reference assigned moves 64 and 65 the same timestamp of 22.142 s. Visual inspection showed separate turns, with an intermediate pose visible between them. That makes the timing reference uncertain.
+
+The partial-only search produced more supported changes and was slightly stronger overall (483/613 versus 481/613). Keep both available for offline comparison. The webcam app is unchanged. These recordings cannot establish live performance or transfer to another camera setup.

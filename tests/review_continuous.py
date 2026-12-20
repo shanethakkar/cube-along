@@ -13,9 +13,9 @@ from check_continuous import replay
 from cubealong.estimation import sticker_map
 from cubealong.geometry import view
 from cubealong.model_view import PANEL, render
-from cubealong.recovery import readings
+from cubealong.recovery import evidence
 from cubealong.review import CREDIT, HEIGHT, MINT, MUTED, TEXT, WIDTH, encode, font, letterbox
-from cubealong.teacher import DEV, FRESH, TEST
+from cubealong.teacher import BURSTS, DEV, FRESH, TEST
 from cubealong.tracking import load_grids, measured_faces
 from cubealong.turns import predictions
 
@@ -27,12 +27,13 @@ def pictures(layout):
             render(state, np.asarray(view(-35, -25)), size=252))
 
 
-def comparison(video, output, header, times, observations, layouts, updates, reference):
+def comparison(video, output, header, times, observations, layouts, updates, reference, previous=None):
     base = Image.new("RGB", (WIDTH, HEIGHT), "#0B101B")
     title, body, small = font(29, True), font(20), font(16, True)
     draw = ImageDraw.Draw(base)
     draw.text((24, 20), "CubeAlong", font=title, fill=TEXT)
-    draw.text((224, 32), "CONTINUOUS REPLAY", font=small, fill=MINT)
+    heading = "CONTINUOUS REPLAY" if previous is None else "PARTIAL VIEWS AND RAPID TURNS"
+    draw.text((224, 32), heading, font=small, fill=MINT)
     draw.text((24, 79), "Recording", font=body, fill=TEXT)
     for x, label in ((480, "Camera estimate"), (944, "Sensor reference")):
         draw.text((x, 79), label, font=body, fill=TEXT)
@@ -54,25 +55,32 @@ def comparison(video, output, header, times, observations, layouts, updates, ref
             front, back = pictures(state.tobytes())
             canvas.paste(front, (x-158, 173))
             canvas.paste(back, (x-126, 538))
-        recent = np.any((stamps <= ms) & (stamps > ms-350))
-        if recent:
-            status = "Provisional update"
-        elif not len(observations[i]):
-            status = "Grip lost · guess only"
-        elif len(observations[i]) > 1:
+        last = np.searchsorted(stamps, ms, side="right")-1
+        recent = (last >= 0 and ms-stamps[last] < 350 and
+                  np.array_equal(layouts[i], updates[last][1]))
+        views, patterns = observations[i]
+        if not len(views):
+            status = "Partial pattern · guess only" if patterns and previous is not None else "Grip lost · guess only"
+        elif len(views) > 1:
             status = "Ambiguous grip · guess only"
+        elif recent:
+            status = "Provisional update"
         else:
             status = "Checking stickers"
-        draw.text((700, 839), status, font=body, anchor="mm", fill=MINT if recent else MUTED)
+        draw.text((700, 839), status, font=body, anchor="mm", fill=MINT if recent and len(views) == 1 else MUTED)
         errors = np.count_nonzero(reference[i] != layouts[i])
         label = f"{errors} of 54 stickers differ" if errors else "All 54 stickers match"
         draw.text((1164, 839), label, font=body, anchor="mm", fill="#FFC174" if errors else MINT)
+        if previous is not None:
+            old_errors = np.count_nonzero(reference[i] != previous[i])
+            draw.text((1164, 870), f"Previous tracker   ·   {old_errors} differences",
+                      font=small, anchor="mm", fill=MUTED)
         return canvas
 
     encode(video, output, paint, header["stride"])
 
 
-def review(root, grids, model, activity, key, output, captures, device):
+def review(root, grids, model, activity, key, output, captures, device, combined=False):
     if output.exists() or output.suffix.lower() != ".mp4":
         raise ValueError("Choose a new MP4 path")
     clip, = captures.glob(key+"*")
@@ -83,13 +91,15 @@ def review(root, grids, model, activity, key, output, captures, device):
         if digest != header["sha256"] or digest != hashlib.file_digest(stream, "sha256").hexdigest():
             raise ValueError("Incompatible video")
     times = np.array([row["frame"]*1000/header["fps"] for row in rows])
-    observations = [readings(measured_faces(row)) for row in rows]
+    observations = [evidence(measured_faces(row)) for row in rows]
     with np.load(root/key/"sequence.npz") as data:
         if len(rows) != len(prob) or not np.allclose(times, data["times"]):
             raise ValueError("Incompatible timing")
-        layouts, updates = replay(times, observations, data["states"][0], motion, prob)
+        start = data["states"][0]
+        layouts, updates = replay(times, observations, start, motion, prob, partial=combined, rapid=combined)
+        previous = replay(times, observations, start, motion, prob)[0] if combined else None
         reference = data["states"][data["layout"]]
-    comparison(video, output, header, times, observations, layouts, updates, reference)
+    comparison(video, output, header, times, observations, layouts, updates, reference, previous)
 
 
 if __name__ == "__main__":
@@ -98,8 +108,9 @@ if __name__ == "__main__":
     parser.add_argument("grids", type=Path)
     parser.add_argument("model", type=Path)
     parser.add_argument("activity", type=Path)
-    parser.add_argument("key", choices=DEV+TEST+FRESH)
+    parser.add_argument("key", choices=DEV+TEST+FRESH+BURSTS)
     parser.add_argument("output", type=Path)
     parser.add_argument("--captures", type=Path, default=Path("local-data/cubed-v1/captures"))
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cuda")
+    parser.add_argument("--combined", action="store_true", help="Enable partial views and rapid turns")
     review(**vars(parser.parse_args()))

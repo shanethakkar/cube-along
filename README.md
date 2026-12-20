@@ -335,6 +335,33 @@ done
 
 The corner builder fits shared vertices to one rigid cube and exports approximate 3D pose and face outlines. All sticker colors in this manifest are unknown. The turn classifier uses ten consecutive camera crops. The score command reports the training-frequency baseline, predictions with supplied timing and proposals with camera timing. The continuous replay gives each tracker the initial layout once. It compares the existing preview with three ways to rank possible turns. The scorer and optional side-by-side video use subsequent reference layouts after prediction. The review shows two fixed viewpoints so you can compare all 54 stickers independently of grip. None of these experiments changes the lesson or names a move for the user.
 
+### Partial views and rapid turns
+
+Use the checkpoints and variables from the two public training sections above. The [paired comparison](COMPARISON.md#partial-views-and-rapid-turns) keeps the networks and detector fixed. The three additional evaluation videos require about 310 MB of downloads. These experiments run offline.
+
+```bash
+bash scripts/fetch-samples.sh --bursts
+extra="ca3e daa1 e0ee"
+for id in $extra; do
+  clip=$(echo local-data/cubed-v1/captures/"$id"*)
+  .venv/bin/python tests/check_camera_replay.py "$study/cache/$id" "$study/grids/$id.jsonl" --clip "$clip" --estimate
+done
+.venv/bin/python -m cubealong.teacher "$study/grids" "$study/data" $extra
+for split in dev test fresh bursts; do
+  "$py" tests/check_continuous.py "$study/data" "$study/grids" "$study/turns.pt" "$study/h8.pt" --batch --split "$split"
+done
+"$py" tests/review_continuous.py "$study/data" "$study/grids" "$study/turns.pt" "$study/h8.pt" ae22 "$study/ae22-combined.mp4" --combined
+"$py" -m unittest discover -s tests
+```
+
+The four split names select the development cases, the earlier four and three evaluation recordings, and the three newest recordings respectively. The five output rows compare the previous search (`identity`), increased capacity alone (`wide`), each individual change and the combination. The video shows the current guess even while the grip is lost. The sensor comparison and previous tracker difference count are added after prediction.
+
+For a local recording that starts solved and includes measured faces in `frames.jsonl`, set `recording` to its folder and run the following command. The replay uses the saved camera images and grids. It ignores the requested steps, saved decisions and move history. It aligns older videos by timestamp and newer synchronized files by index. It reports provisional changes only. Without a separate reference these counts cannot measure accuracy.
+
+```bash
+"$py" tests/check_webcam_recovery.py "$recording" "$study/turns.pt" "$study/h8.pt"
+```
+
 ## Reconstruct a solve from a recording
 
 Use the setup above, Python 3.14 and FFmpeg with libx264. Provide a starting scramble or six oriented face grids using the standard sticker color scheme. It estimates the cube's orientation relative to the **camera**. Player-view calibration is future work. The live scan stays in memory for that camera session.
