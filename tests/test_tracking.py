@@ -9,10 +9,10 @@ if not all(importlib.util.find_spec(m) for m in ("numpy", "cv2")):
 import cv2
 import numpy as np
 
-from cubealong.batch import evaluate
+from cubealong.batch import evaluate, recording_start
 from cubealong.geometry import moved, SOLVED
 from cubealong.pose import CORNERS, camera_matrix
-from cubealong.tracking import decode, initial_state, MoveBeam, PERMUTATIONS
+from cubealong.tracking import Confirmations, decode, initial_state, MoveBeam, PERMUTATIONS
 
 HEADER = dict(fps=30, frames=30, stride=1, sha256="test")
 RIGHT = np.array([[1.5, 1.5, 1.5], [1.5, 1.5, -1.5],
@@ -119,3 +119,125 @@ class TrackingTests(unittest.TestCase):
         log["clip"]["sha256"] = "other"
         with self.assertRaises(ValueError):
             evaluate(pred, log)
+
+
+class DecisionTests(unittest.TestCase):
+    def test_wrong_turn_undo_and_prefix_invariance(self):
+        rows = [sample(i, SOLVED) for i in range(4)]
+        rows += [sample(i, moved(SOLVED, "R'")) for i in range(4, 14)]
+        rows += [sample(i, SOLVED) for i in range(14, 24)]
+        prefix = decode(HEADER, rows[:14], [])
+        result = decode(HEADER, rows, [])
+        self.assertEqual([e["move"] for e in result["confirmed"]], ["R'", "R"])
+        self.assertEqual(result["confirmed"][:1], prefix["confirmed"])
+        self.assertEqual(result["timeline"][:14], prefix["timeline"])
+        self.assertLess(result["confirmed"][0]["confirmed_at"], 14)
+        self.assertGreater(result["confirmed"][0]["confirmed_at"], 4)
+
+    def test_scan_and_recorded_scramble_start(self):
+        solved = {f: f*9 for f in "URFDLB"}
+        data = dict(initial_state=dict(recording_start_facelets="".join(solved.values())),
+                    scramble=dict(moves=["F"]))
+        self.assertEqual(recording_start(data), (None, solved))
+        rows = [sample(i, SOLVED) for i in range(4)]
+        result = decode(HEADER, rows, None, solved)
+        self.assertEqual(result["timeline"], decode(HEADER, rows, [])["timeline"])
+        log = dict(start_state_source="solved_on_camera_attested", moves=[])
+        self.assertEqual(evaluate(result, log)["confirmed"]["count"], 0)
+        with self.assertRaisesRegex(ValueError, "starting state"):
+            evaluate(result, dict(scramble="F", moves=[]))
+
+    def test_cover_turn_and_recovery(self):
+        rows = [sample(i, SOLVED) for i in range(5)]
+        rows.extend(dict(frame=i, faces=[]) for i in range(5, 16))
+        rows += [sample(i, moved(SOLVED, "L"), one=True) for i in range(16, 20)]
+        rows += [sample(i, moved(SOLVED, "L")) for i in range(20, 30)]
+        result = decode(HEADER, rows, [])
+        for entry in result["timeline"][5:20]:
+            self.assertEqual(entry["decision"], "uncertain")
+            self.assertEqual(entry["confirmed_count"], 0)
+        self.assertEqual([e["move"] for e in result["confirmed"]], ["L"])
+        self.assertGreater(result["confirmed"][0]["confirmed_at"], 20)
+        self.assertEqual(result["timeline"][-1]["decision"], "ready")
+
+    def test_near_tie_then_revision(self):
+        # Multi-face readings in the fast clip favored a phantom U2 by
+        # under three points for several frames. Later the no-op won.
+        gate = Confirmations(120)
+        beam = MoveBeam(initial_state([]))
+        beam.paths = [((164, "U2"),), ()]
+        for i in range(208, 244, 4):
+            beam.costs = [0, 2.3]
+            status = gate.update(beam, dict(frame=i, status="tracked", visible=16))
+            self.assertIn(status, ("uncertain", "provisional"))
+        beam.paths.reverse()
+        gate.update(beam, dict(frame=244, status="tracked", visible=20))
+        self.assertEqual(gate.events, [])
+
+    def test_conflict_latches_rescan_without_rewriting(self):
+        gate = Confirmations(25)
+        beam = MoveBeam(initial_state([]))
+        beam.paths = [((1, "F"),)]
+        for i in range(1, 5):
+            gate.update(beam, dict(frame=i, status="tracked", visible=12))
+        committed = gate.events.copy()
+        self.assertEqual(len(committed), 1)
+        for path in [(), ((1, "F"), (5, "R"))]:
+            beam.paths = [path]
+            self.assertEqual(gate.update(beam, dict(frame=6, status="tracked", visible=12)),
+                             "rescan")
+            self.assertEqual(gate.events, committed)
+
+    def test_decision_clock_separate_from_onset(self):
+        log = dict(clip=dict(frame_count=30, sha256="test"), moves=[dict(frame=4, move="R")])
+        result = dict(source=HEADER, revisions=0, timeline=[], turns=[dict(frame=5, move="R")],
+                      confirmed=[dict(frame=5, move="R", confirmed_at=16)])
+        score = evaluate(result, log)
+        self.assertEqual(score["median_offset_ms"], 33.3)
+        self.assertEqual(score["confirmed"]["median_ms"], 400)
+
+    def test_late_backlog_requires_scan(self):
+        gate = Confirmations(30)
+        beam = MoveBeam(initial_state([]))
+        beam.paths = [((1, "R"), (2, "F"))]
+        gate.update(beam, dict(frame=1, status="lost"))
+        for frame in (47, 48, 49):
+            status = gate.update(beam, dict(frame=frame, status="tracked", visible=15))
+            self.assertEqual(status, "rescan")
+        self.assertEqual(gate.events, [])
+
+    def test_grip_jump_defers_action(self):
+        gate = Confirmations(30)
+        beam = MoveBeam(initial_state([]))
+        beam.paths = [((1, "U"),)]
+        gate.update(beam, dict(frame=1, status="uncertain", grip_jump=True, conflicts=7))
+        for i in range(2, 10):
+            self.assertEqual(gate.update(beam, dict(frame=i, status="tracked", visible=16)),
+                             "uncertain")
+        self.assertFalse(gate.events)
+        self.assertEqual(gate.update(beam, dict(frame=10, status="tracked", visible=16)), "ready")
+        self.assertEqual(gate.events[0]["confirmed_at"], 10)
+
+    def test_intermediate_error_cannot_hide_behind_correct_endpoint(self):
+        result = dict(source=HEADER, revisions=0, timeline=[], scramble=[], turns=[],
+                      confirmed=[dict(move="R", frame=2, confirmed_at=5),
+                                 dict(move="R'", frame=8, confirmed_at=11)])
+        score = evaluate(result, dict(scramble="", moves=[]))["confirmed"]
+        self.assertEqual(score["reduced_edits"], 0)
+        self.assertIn(5, score["unmatched_decision_frames"])
+
+    def test_sparse_views_do_not_confirm(self):
+        gate = Confirmations(30)
+        beam = MoveBeam(initial_state([]))
+        beam.paths = [((1, "L'"),)]
+        for frame in range(1, 10):
+            gate.update(beam, dict(frame=frame, status="tracked", visible=9))
+        self.assertEqual(gate.events, [])
+
+    def test_same_face_effect_is_grouped_only_within_one_decision(self):
+        gate = Confirmations(30)
+        beam = MoveBeam(initial_state([]))
+        beam.paths = [((1, "R"), (2, "R"), (4, "B"), (5, "B'"))]
+        for frame in range(6, 10):
+            gate.update(beam, dict(frame=frame, status="tracked", visible=12))
+        self.assertEqual(gate.events, [dict(frame=1, move="R2", confirmed_at=8)])

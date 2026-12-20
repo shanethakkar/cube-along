@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fetch the two development recordings and optionally one additional check.
+# Fetch the development recordings or the Batch 1.5 evaluation clips.
 # Cubed Data V1 © 2026 Manas https://github.com/KingBobJoeIV
 # https://creativecommons.org/licenses/by-sa/4.0/
 set -euo pipefail
@@ -24,6 +24,26 @@ fetch_sample() {
 }
 
 fetch_sample 8f366f4c03f327aff08836922c0c35dc44ca744303f96c36c46c53a43b969147 LICENSES/DATASET.md
+if [[ "${1:-}" == --holdout ]]; then
+  fetch_sample 8a699aa0e44746168bce8f483fd59ec813c25807f000e3bef8c2df43aad87c7b "captures/1d33e099c06c4558a4bdb2514587079c/cube_session.json"
+  fetch_sample f8dd8b40c59afcc675a92c5c8ab234fc94279be8d112c2a3b7c518c8f6eb86a5 "captures/1d33e099c06c4558a4bdb2514587079c/rights_record.json"
+  fetch_sample 6838ab489800f5b3942cf8dd01ffce8a4cd7861c8f885a30c0b7012fd05385c2 "captures/1d33e099c06c4558a4bdb2514587079c/scramble.json"
+  fetch_sample 12de8a02af84b933dda0ec7923396f717f335421bc4a18987bb0c03e4d25d733 "captures/1d33e099c06c4558a4bdb2514587079c/video.mp4"
+  fetch_sample 2422075b820dd609984928890cd7c5cd8e7be6ed2a75112887603cf0a08eeb59 "captures/28e5042e6722483ab018f50e958a4f47/cube_session.json"
+  fetch_sample b74781ee66a87a87053184e20e3932289514548c742a9c7792a6d4382803bf3b "captures/28e5042e6722483ab018f50e958a4f47/rights_record.json"
+  fetch_sample ad3d47ccb8088d2855453ddcc1e58c1b8113681f53154894a02caef9cf313d94 "captures/28e5042e6722483ab018f50e958a4f47/scramble.json"
+  fetch_sample 7b158221aa1edf0cb544bc86546a4e8627194fd4c5283a892c392427b1a2f95c "captures/28e5042e6722483ab018f50e958a4f47/video.mp4"
+  fetch_sample 2ab6b68faa71f0a770c43fc287121630201ac497ceecad0b5ea31cdc7f49b043 "captures/2a1a7ff77c7b4d2fa6bb4b09b4aeb851/cube_session.json"
+  fetch_sample 20ba99b982d28227e7450624311a2d70ff9d83292cedbd0c4a36b51998f82560 "captures/2a1a7ff77c7b4d2fa6bb4b09b4aeb851/rights_record.json"
+  fetch_sample 450ead6ba63e1e6d572a924e438bb8408055890e77355921b20edfa1fcd210b6 "captures/2a1a7ff77c7b4d2fa6bb4b09b4aeb851/scramble.json"
+  fetch_sample c364c2db31c664f9c2714fe119ce9b58747ec8c9fc82e189603a548dc11db288 "captures/2a1a7ff77c7b4d2fa6bb4b09b4aeb851/video.mp4"
+  fetch_sample 043df9141f1efee27f8d7ddc825d59a27228bb207c01d1929ff17ee4e5bb550c "captures/3ba5ddae146a4dd283613621633b5272/cube_session.json"
+  fetch_sample 5d38291d7683389fe54c6a8aff1b940d4f42e47096ae85ca45bd79ba2912c8b2 "captures/3ba5ddae146a4dd283613621633b5272/rights_record.json"
+  fetch_sample 151cae9879cd97f4b4f442b31309dc84d12b5a7dff79b33d2f159447b4f1cdf1 "captures/3ba5ddae146a4dd283613621633b5272/scramble.json"
+  fetch_sample c687ae4eeb86362531a13bb939bcb0d74e91c08f13b24ef2d64d02cc0f550f6a "captures/3ba5ddae146a4dd283613621633b5272/video.mp4"
+  exit 0
+fi
+
 fetch_sample e743b1bb49efbb2de7cbc0d113b91bd2bb6496a078a1086ce50c49a2a7e8ce2c "$review/rights_record.json"
 fetch_sample 1941a640386e833b5941b7389afecac1a0cdbfacd9bca7ce50627db1eca19339 "$review/clip_ble_ground_truth.json"
 fetch_sample d18f6d82f23444bfad2361e99d3220f62ec148fd471a5f69861f5b9413e4d12f "$review/video.mp4"

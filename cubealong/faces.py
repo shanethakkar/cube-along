@@ -1,5 +1,6 @@
 """Image-only face detection and perspective-normalized sticker observations."""
 
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -28,7 +29,36 @@ def project_grid(corners, points):
     return cv2.perspectiveTransform(np.float32(points).reshape(1, -1, 2), matrix)[0]
 
 
-def read_face(image, corners, confidence=1.0, *, cool=False):
+class Lighting:
+    """Choose a white balance profile from recent, saturated sticker interiors."""
+
+    def __init__(self):
+        self.history = deque(maxlen=24)
+        self.cool = False
+        self.samples = []
+
+    def observe(self, hsv):
+        cells = hsv.reshape(3, 24, 3, 24, 3).transpose(0, 2, 1, 3, 4)
+        cells = cells[:, :, 6:18, 6:18].reshape(9, 144, 3)
+        hue, sat, value = cells.transpose(2, 0, 1)
+        bright = (sat > 110) & (value > 100)
+        # A cluster of yellows shifted into the gap before green is evidence
+        # for the cool profile. Use votes per sticker, not background pixels.
+        for lo, hi in ((24, 36), (38, 52)):
+            self.samples.append(int(((bright & (hue >= lo) & (hue <= hi)).sum(1) >= 87).sum()))
+
+    def finish_frame(self):
+        self.history.append((sum(self.samples[::2]), sum(self.samples[1::2])))
+        self.samples.clear()
+        normal, shifted = map(sum, zip(*self.history))
+        if shifted >= 8 and shifted > normal:
+            self.cool = True
+        elif normal >= 8 and normal > 3 * shifted:
+            self.cool = False
+        return self.cool
+
+
+def read_face(image, corners, confidence=1.0, *, cool=False, lighting=None):
     """Vote inside the central half of each sticker. Reject split or weak votes."""
     corners = np.ascontiguousarray(corners, np.float32)
     hull = cv2.convexHull(corners)
@@ -39,6 +69,8 @@ def read_face(image, corners, confidence=1.0, *, cool=False):
     matrix = cv2.getPerspectiveTransform(corners, SQUARE*24)
     patch = cv2.warpPerspective(image, matrix, (72, 72))
     hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+    if lighting is not None:
+        lighting.observe(hsv)
     labels = np.zeros((72, 72), np.uint8)
     for code, lo, hi in (*RANGES, (6, (0, 0, 158), (179, 52, 255))):
         labels[cv2.inRange(hsv, lo, hi) != 0] = code
@@ -48,9 +80,10 @@ def read_face(image, corners, confidence=1.0, *, cool=False):
         labels[cv2.inRange(hsv, (40, 0, 0), (53, 255, 255)) > 0] = 0
         labels[cv2.inRange(hsv, (40, 85, 100), (52, 255, 255)) > 0] = 3
         labels[cv2.inRange(hsv, (6, 161, 125), (17, 255, 255)) > 0] = 2
-        labels[cv2.inRange(hsv, (62, 0, 165), (133, 78, 255)) > 0] = 6
-        # Clipped highlights lose hue. An apparent white center can flip the grip.
-        labels[cv2.inRange(hsv, (0, 0, 244), (179, 80, 255)) > 0] = 0
+        # In a cool cast, shaded fingers can pass a neutral white test.
+        # Accept cyan-tinted whites and reject clipped highlights.
+        labels[labels == 6] = 0
+        labels[cv2.inRange(hsv, (75, 10, 155), (120, 90, 243)) > 0] = 6
     cells = labels.reshape(3, 24, 3, 24).transpose(0, 2, 1, 3)[:, :, 6:18, 6:18]
     # Count all colors in all nine cells with one histogram.
     counts = np.bincount((cells.reshape(9, -1) + 7*np.arange(9)[:, None]).ravel(),
@@ -65,11 +98,19 @@ def read_face(image, corners, confidence=1.0, *, cool=False):
 class Detector:
     """Adapter for the optional external Cubed camera-tracker-v1 ONNX corner model."""
 
-    def __init__(self, model=MODEL):
+    def __init__(self, model=MODEL, *, cuda=False):
         import onnxruntime as ort
         options = ort.SessionOptions()
         options.intra_op_num_threads = 6
-        self.net = ort.InferenceSession(str(model), options, providers=["CPUExecutionProvider"])
+        provider = "CUDAExecutionProvider" if cuda else "CPUExecutionProvider"
+        if provider not in ort.get_available_providers():
+            raise ValueError(f"{provider} unavailable. Check the installed runtime.")
+        if cuda:
+            ort.preload_dlls(directory="")
+        self.net = ort.InferenceSession(str(model), options, providers=[provider])
+        if self.net.get_providers()[0] != provider:
+            raise ValueError(f"Could not initialize {provider}")
+        self.net.disable_fallback()
 
     def __call__(self, image):
         h, w = image.shape[:2]
@@ -91,17 +132,30 @@ class Detector:
         return detections
 
 
-def read_grids(image, detections):
+def read_grids(image, detections, lighting=None):
     faces = []
     for confidence, corners in detections:
         if confidence >= .55:
-            face = read_face(image, np.float32(corners)[:, :2], confidence)
+            face = read_face(image, np.float32(corners)[:, :2], confidence, lighting=lighting)
             if face:
                 faces.append(face)
     return sorted(faces, key=lambda f: f.confidence * cv2.contourArea(f.corners), reverse=True)
 
 
-def extract(video, output, stride=4, mirrored=False, *, cool=False):
+class GridReader:
+    def __init__(self, profile="auto", cuda=False):
+        self.detect = Detector(cuda=cuda)
+        self.lighting = Lighting() if profile == "auto" else None
+        self.cool = profile == "cool"
+
+    def __call__(self, image):
+        faces = read_grids(image, self.detect(image), self.lighting)
+        if self.lighting:
+            self.cool = self.lighting.finish_frame()
+        return resample(image, faces) if self.cool else faces
+
+
+def extract(video, output, stride=4, mirrored=False, *, profile="auto", cuda=False):
     """Save only pixel measurements at a fixed frame stride, independent of puzzle state."""
     import hashlib
     import json
@@ -114,11 +168,10 @@ def extract(video, output, stride=4, mirrored=False, *, cool=False):
     fps = capture.get(cv2.CAP_PROP_FPS)
     if not capture.isOpened() or total <= 0 or fps <= 0:
         raise ValueError("Expected a video with a known frame count and rate")
-    detect = Detector()
+    reader = GridReader(profile, cuda)
     output.parent.mkdir(parents=True, exist_ok=True)
     header = {"frames": total, "fps": fps, "stride": stride, "mirrored": mirrored}
-    if cool:
-        header["profile"] = "cool"
+    header.update(profile=profile, device="cuda" if cuda else "cpu")
     with video.open("rb") as source:
         header["sha256"] = hashlib.file_digest(source, "sha256").hexdigest()
     try:
@@ -133,10 +186,8 @@ def extract(video, output, stride=4, mirrored=False, *, cool=False):
                 if not ok:
                     raise ValueError(f"Decode failed at frame {i}")
                 image = letterbox(cv2.flip(frame, 1) if mirrored else frame)
-                faces = read_grids(image, detect(image))
-                if cool:
-                    faces = resample(image, faces)
-                row = {"frame": i, "faces": [
+                faces = reader(image)
+                row = {"frame": i, "profile": "cool" if reader.cool else "standard", "faces": [
                     {"confidence": f.confidence, "corners": f.corners.tolist(),
                      "stickers": f.stickers} for f in faces]}
                 stream.write(json.dumps(row) + "\n")

@@ -9,7 +9,7 @@ if not all(importlib.util.find_spec(m) for m in ("numpy", "cv2")):
 import cv2
 import numpy as np
 
-from cubealong.faces import CENTERS, Face, read_face
+from cubealong.faces import CENTERS, Face, Lighting, read_face
 from cubealong.geometry import COLORS
 from cubealong.pose import CORNERS, ROTATIONS, SLOTS, camera_matrix, fit_pose
 
@@ -64,3 +64,23 @@ class GridTests(unittest.TestCase):
         np.testing.assert_allclose(pose.rotation, rot, atol=1e-5)
         np.testing.assert_allclose(pose.translation, t, atol=1e-5)
         self.assertIsNone(fit_pose([], (768, 432)))
+
+    def test_automatic_lighting_needs_cube_evidence(self):
+        light = Lighting()
+        self.assertFalse(light.finish_frame())
+        patch = np.full((72, 72, 3), (42, 175, 203), np.uint8)
+        light.observe(patch)
+        self.assertTrue(light.finish_frame())
+        self.assertTrue(light.finish_frame())
+        patch[:] = (30, 195, 240)
+        for _ in range(5):
+            light.observe(patch)
+            light.finish_frame()
+        self.assertFalse(light.cool)
+
+    def test_cool_white_rejects_finger_tint(self):
+        hsv = np.full((150, 150, 3), (98, 68, 224), np.uint8)
+        hsv[50:100, 50:100] = (7, 41, 190)
+        corners = np.float32([[0, 0], [150, 0], [150, 150], [0, 150]])
+        image = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
+        self.assertEqual(read_face(image, corners, cool=True).stickers, "UUUU?UUUU")

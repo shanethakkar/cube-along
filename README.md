@@ -22,7 +22,7 @@ On six previously annotated frames the fitted cells correctly labeled 26/30 stic
 
 ## Reconstruct a solve from a recording
 
-Use the setup above, Python 3.14 and FFmpeg with libx264. The experiment needs the starting scramble and assumes a standard sticker color scheme. It estimates the cube's orientation relative to the **camera**. Player-view calibration and automatic starting scans are future work.
+Use the setup above, Python 3.14 and FFmpeg with libx264. Provide a starting scramble or six oriented face grids using the standard sticker color scheme. It estimates the cube's orientation relative to the **camera**. Player-view calibration and automatic starting scans are future work.
 
 From the repository root, run the following with a fresh output directory. The first step can take several minutes on a CPU. The other steps reuse its measurements.
 
@@ -31,37 +31,82 @@ clip=local-data/cubed-v1/captures/bef12b32179b4409bbb45a032f2fec7a
 run=$(mktemp -d local-data/replay.XXXXXXXX)
 .venv/bin/python -m cubealong.batch grids "$clip/video.mp4" "$run/faces.jsonl"
 .venv/bin/python -m cubealong.batch track "$run/faces.jsonl" "$run/result.json" --start-file "$clip/scramble.json"
-.venv/bin/python -m cubealong.batch movie "$clip/video.mp4" "$run/faces.jsonl" "$run/result.json" "$run/camera.mp4"
+.venv/bin/python -m cubealong.batch movie "$clip/video.mp4" "$run/faces.jsonl" "$run/result.json" "$run/camera.mp4" --confirmed
 .venv/bin/python -m cubealong.batch score "$run/result.json" "$clip/clip_ble_ground_truth.json"
 haruna "$run/camera.mp4"
 ```
 
 For an ordinary cube, supply your own constant-rate recording and replace the start file option with a known sequence such as `--scramble "R U R'"` or `--scramble ""` for a solved start. The default takes every fourth frame of 120 fps footage. Add `--stride 1` to the grids command for 30 fps. Use `--mirrored` only when the stored pixels are flipped. Skip scoring without an independent log.
 
-### What the three panels show
+### Starting from a six-face scan
+
+Use `--scan "$run/scan.json"` in place of `--start-file` for an ordinary cube. This input is for already oriented sticker grids. A guided camera capture UI is still ahead. Keep the layers fixed while rotating the whole cube. Look straight at each face and read its nine stickers left to right, top to bottom. Use the center color to name the face.
+
+| Face | U | R | F | D | L | B |
+| --- | --- | --- | --- | --- | --- | --- |
+| Color | white | red | green | yellow | orange | blue |
+| Neighbor above this face | B | U | U | F | U | U |
+
+For example, this file describes a solved cube after one clockwise right turn.
+
+```json
+{"U":"UUFUUFUUF","R":"RRRRRRRRR","F":"FFDFFDFFD","D":"DDBDDBDDB","L":"LLLLLLLLL","B":"UBBUBBUBB"}
+```
+
+The validator checks all 54 stickers, fixed centers, color counts, unique pieces, corner handedness, edge flips, corner twists and permutation parity. It rejects unknown stickers and identifies the affected face or piece where possible. A legal input can still describe the wrong physical cube. For Cubed recordings, `--start-file` honors an explicit recording start even if the scramble is performed on camera.
+
+### Reading the replay
 
 1. The original recording with any requested mirror correction.
-2. Perspective grids on detected faces. Filled dots represent measured colors. Hollow dots indicate cells without a clear majority.
-3. The best reconstruction after processing the entire recording, rendered from the estimated camera orientation. The motion is approximate. Layer turns are shown at discrete transition times.
+2. Perspective grids on detected faces. Filled dots represent measured colors. Hollow dots mark unreadable cells.
+3. With `--confirmed`, the last confirmed cube state follows the estimated camera orientation. The panel marks possible turns separately and pauses on lost or ambiguous evidence. Omit the flag for the revised offline reconstruction.
 
-The grip tracker considers 24 proper rotations, weighs center colors and continuity, and checks compatibility with the previous state or one turn. A gap over 250 ms requires a unique registration. Missing or inconsistent geometry can temporarily stop pose updates. The JSON timeline distinguishes a lost pose, limited evidence and a consistent observation. Consistency only describes visible evidence. It cannot establish hidden sticker colors by itself.
+The tracker considers 24 grips and up to 500 distinct cube states. At each observation it tries no change and the 18 outer turns for each hypothesis. It never receives a lesson prompt, sensor motion or a desired ending. The default `--profile auto` uses the last 24 samples of sticker hues to choose standard or cool lighting. A cool cast can shift yellow toward green and give white a cyan tint. These are two preset profiles. They can still fail under glare or unfamiliar lighting. Override with `--profile standard` or `--profile cool`.
 
-A bounded search keeps up to 500 distinct configurations. It tries no change and the 18 outer turns for each hypothesis and scores them against visible cells. No sensor motion, target solution or solved endpoint enters the search. The starting scramble is known. The best history can change when additional stickers become visible. Timeline entries with `leader` preserve those provisional choices. The final replay uses the revised path, so this is an offline reconstruction experiment.
+The JSON separates visible agreement (`status`), provisional histories (`leader`), the final offline reconstruction (`turns`) and decisions made at the time (`confirmed`). Each confirmation includes the estimated onset frame and the frame when enough evidence arrived (`confirmed_at`). The tracker requires repeated consistent multi-face readings, at least ten visible stickers, a stable proposal for at least 65 ms and agreement among close alternatives. It combines same-face turns accepted together into their net effect. Previously confirmed turns remain in the record.
+
+| Decision | Meaning |
+| --- | --- |
+| `ready` | Current evidence agrees with the confirmed history. Hidden stickers can still be wrong. |
+| `provisional` | A possible turn is awaiting evidence. |
+| `uncertain` | Pause for a clearer view or a more stable grip. |
+| `rescan` | A confirmed sequence was contradicted or an unresolved turn went stale. Restart tracking with a verified state. |
+
+### Speed check and optional GPU
+
+Use a separate virtual environment for the CUDA runtime. These commands assume the model, sample and `clip` variable from above.
+
+```bash
+.venv/bin/python -m cubealong.benchmark "$clip/video.mp4" "$clip/scramble.json"
+python3 -m venv local-data/gpu
+local-data/gpu/bin/python -m pip install -r requirements-gpu.txt
+local-data/gpu/bin/python -m cubealong.benchmark "$clip/video.mp4" "$clip/scramble.json" --cuda
+local-data/gpu/bin/python -m cubealong.batch grids "$clip/video.mp4" "$run/gpu.jsonl" --cuda
+```
+
+On the development PC, 120 samples after ten warmups averaged **46.9 samples/s on an RTX 3070** and **6.3 samples/s on CPU**. This includes decoding four source frames per sample, resizing, detecting faces, reading grids, fitting pose and tracking turns. It excludes startup, display, camera capture and export. CUDA mode checks provider initialization and disables runtime fallback. CPU remains the default.
 
 ### Recorded checks
 
-The frame-indexed recording has 5,804 frames. With stride four, the tracker reported 893 consistent readings, 537 with limited evidence and 21 lost poses. The final sequence matched all 91 sensor events in order with no extra events. The tracker revised its provisional history once. Each identical token was matched once within 67 ms before to 300 ms after the dataset's estimated onset. The median offset was 58 ms in video time. This does not measure display latency. For example, the first 1.5 seconds alone yielded no move, while the longer replay supplied enough evidence to reconstruct the first turn.
+Run `bash scripts/fetch-samples.sh --extra` for the cool-light clip and `bash scripts/fetch-samples.sh --holdout` for four further checks. Repeat the replay steps with a fresh directory and the matching capture. Use `cube_session.json` for scoring all except the frame-indexed first clip. The table uses CUDA, automatic lighting and stride four. Capture prefixes identify directories under `local-data/cubed-v1/captures/`.
 
-For two additional checks, run `bash scripts/fetch-samples.sh --extra`, then repeat the commands with a fresh directory for each capture. Use `cube_session.json` in the score command. These logs lack independently aligned frame indices, so the comparison uses token order and an approximate session-time cutoff at video duration.
+| Capture | Reference turns | Offline edits, raw / reduced | Confirmed moves | Reference turns covered | First rescan frame |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `bef12b32` frame-indexed | 91 | 0 / 0 | 91 | 91 | none |
+| `079b18ce` fast | 120 | 4 / 0 | 112 | 120 | none |
+| `140952b1` cool | 58 | 4 / 0 | 25 | 29 | 2164 |
+| `1d33e099` filmed scramble | 138 | 57 / 37 | 16 | 17 | 1600 |
+| `28e5042e` | 78 | 14 / 4 | 0 | 0 | 596 |
+| `2a1a7ff7` | 66 | 4 / 0 | 24 | 27 | 1776 |
+| `3ba5ddae` | 88 | 69 / 61 | 3 | 3 | 652 |
 
-| Capture directory | Predicted tokens | Reference tokens | Raw edits | Edits after combining same-face turns |
-| --- | ---: | ---: | ---: | ---: |
-| `079b18ce0cf14f89bb68fc725e6873db` | 120 | 120 | 4 | 0 |
-| `140952b1abfa4932932b24ee4ad74c59` with `--cool-light` | 59 | 58 | 4 | 0 |
+Raw edits count insertions, deletions and substitutions. Reduced edits combine consecutive same-face turns modulo four. Coverage checks the cumulative history after each decision against progressively longer reference prefixes under the same reduction. This allows two quarter turns to match one half turn and can hide a turn and its inverse. The score also lists unmatched decision frames. All emitted groups passed that check on these runs. **Five clips required a rescan.** Only the first clip has frame labels. All other scores use order and an approximate session cutoff at video duration.
 
-Raw edits count insertions, deletions and substitutions. Combining consecutive same-face turns modulo four treats two quarter turns as a half turn and can hide an unnecessary move followed by its inverse. The fast recording ends before the final five logged turns. For the third clip, add `--cool-light` to the grids command. It shifts the yellow/green cutoff and rejects blown-out highlights that can masquerade as white centers. Use this profile only for footage with a similar color cast. It can drop real white stickers.
+On the frame-indexed clip, 91/91 confirmed moves matched once each, with zero extras. Estimated onsets had to land within 67 ms before to 300 ms after their corresponding labels. The median onset offset was 58 ms. Confirmation arrived a median **208 ms** after labeled onset, with a 900 ms 95th percentile and 1,275 ms maximum. These are video times. Real camera and display latency remains unmeasured.
 
-The third clip initially needed 48 raw edits. It exposed a white-balance failure and informed subsequent changes to color and turn scoring. All three clips now count as development data and share one solver and one recording setup family. They do not establish reliability for new users, devices or backgrounds.
+Run `PYTHONPATH=. .venv/bin/python tests/check_recovery.py "$run/gpu.jsonl"` for nine independent 333 ms covers at five-second intervals in that clip. The first ready state within two seconds of uncovering matched all 54 stickers in 9/9 trials. The check marks decisions near a turn as inconclusive. These trials reuse recorded grid measurements and simulate missing tracking input.
+
+The first three clips informed development. Initial runs on `1d33` and `28e5` exposed a wrong confirmation before a history conflict and a long backlog of moves. They informed the rescan limits and white detection. The last two clips were evaluated separately and both paused early. All recordings share one solver and recording setup family. Reliability on other people, cameras and ordinary cubes remains open.
 
 ## Watch the sensor-reference experiment
 
