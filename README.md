@@ -4,6 +4,22 @@ CubeAlong aims to help a beginner solve an ordinary 3×3 cube with a phone or we
 
 Two offline experiments are available. The video review finds colored regions in real phone footage. The synthetic replay checks turn recognition in controlled views. Live camera use and lessons are still ahead.
 
+## Perspective grids and pose
+
+An optional detector finds four corners per visible face. Each quadrilateral is rectified into nine cells. The color reader votes over the middle of each cell and leaves uncertain cells blank. Faces that share an edge can be fitted jointly to a perspective camera. The inferred distance is in sticker widths, using an approximate focal length of 0.8 times the longer image dimension. A single face can leave several physical grips plausible.
+
+The following setup uses the existing sample download and a separately downloaded, unmodified [Cubed camera-tracker-v1 face-pose model](https://huggingface.co/cubed-core/camera-tracker-v1) (AGPL-3.0-only). The model is specific to the dataset author's setup. Its weights stay outside this repository. The sensor log is unnecessary for these checks.
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements-tracking.txt
+bash scripts/fetch-samples.sh
+bash scripts/fetch-corners.sh
+PYTHONPATH=. .venv/bin/python tests/check_grids.py
+```
+
+On six previously annotated frames the fitted cells correctly labeled 26/30 sticker points and left four unreadable. Five of six hand points landed outside any readable cell. A cell's majority color can cover an occluding fingertip. This small regression check uses the same recording family as the detector and does not measure generalization.
+
 ## Watch the real-video experiment
 
 The optional vision tools locate clusters of cube colors without a preset box. The review MP4 shows the original recording, a map of visible colors and an independent reconstruction from the smart cube's Bluetooth log. The right panel keeps white up and green toward the viewer. It does not estimate the player's grip or infer moves from pixels.

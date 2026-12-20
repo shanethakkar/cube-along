@@ -1,0 +1,2 @@
+-r requirements-vision.txt
+onnxruntime==1.32.0
