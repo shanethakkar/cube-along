@@ -7,12 +7,14 @@ from time import monotonic
 import cv2
 from PIL import Image, ImageDraw
 
+from .bridge import GridMemory
 from .calibration import GUIDE, NAMES, ORDER, GuidedScan
 from .faces import CENTERS, GridReader, project_grid
 from .geometry import COLORS, SOLVED, moved
 from .motion import Motion
 from .recording import Recording
 from .settled import SettledTracker
+from .temporal import TemporalTracker
 from .scan import TOP, read_scan
 
 BG = "#0B101B"
@@ -50,7 +52,7 @@ def preview(image, faces, suspect=()):
     draw = ImageDraw.Draw(picture)
     for face in faces:
         corners = [tuple(p) for p in face.corners]
-        draw.line(corners + corners[:1], fill=TEXT, width=2)
+        draw.line(corners + corners[:1], fill=AMBER if face.projected else TEXT, width=2)
         for (x, y), color in zip(face.project(CENTERS), face.stickers):
             draw.ellipse((x-7, y-7, x+7, y+7), fill=COLORS.get(color),
                          outline=BG if color in COLORS else TEXT, width=2)
@@ -75,6 +77,8 @@ def visibility(sample, grids):
         return "Show another side"
     if sample["conflicts"]:
         return "Colors disagree"
+    if sample.get("projected"):
+        return "Following a side briefly"
     if sample.get("pattern_grip"):
         return "One center visible"
     if sample["visible"] < 10:
@@ -113,8 +117,8 @@ def guidance(sample):
 class Probe:
     """Timestamp observations in milliseconds so dropped frames count as gaps."""
 
-    def __init__(self, scan=None):
-        self.tracker = SettledTracker(scan)
+    def __init__(self, scan=None, *, temporal=False):
+        self.tracker = TemporalTracker(scan) if temporal else SettledTracker(scan)
         self.motion = Motion()
         self.start = read_scan(scan) if scan is not None else SOLVED
         self.counts = Counter()
@@ -185,17 +189,18 @@ class Probe:
 
 
 class Window:
-    def __init__(self, root, reader, device, *, guided=False, baseline=False):
+    def __init__(self, root, reader, device, *, guided=False, baseline=False, temporal=False):
         import tkinter as tk
         self.root, self.reader, self.device = root, reader, device
         self.capture = self.timer = None
         self.guided = guided
         self.baseline = baseline
+        self.temporal = temporal
         self.phase = 0
         self.recording = None
         self.automatic = True
         self.scan = self.palette = None
-        root.title("CubeAlong  /  Webcam check")
+        root.title("CubeAlong  /  Experimental tracking" if temporal else "CubeAlong  /  Webcam check")
         root.configure(bg=BG)
         root.resizable(False, False)
         self.video = tk.Canvas(root, width=342, height=608, bg="#161F30", highlightthickness=0)
@@ -308,7 +313,7 @@ class Window:
         if self.scan.face is None:
             if self.scan.palette is None:
                 return
-            self.probe = Probe(self.scan.scan)
+            self.probe = Probe(self.scan.scan, temporal=self.temporal)
             self.record.configure(state="normal")
             print("Turn check ready", flush=True)
             self.palette = self.scan.palette
@@ -411,7 +416,8 @@ class Window:
         self.phase = 0
         self.privacy.configure(text="Local only  •  No audio  •  Recording off", fg=MUTED)
         self.reader.reset_lighting()
-        self.probe = Probe()
+        self.probe = Probe(temporal=self.temporal)
+        self.memory = GridMemory() if self.temporal else None
         self.start = monotonic()
         self.capture = cv2.VideoCapture(self.device)
         if not self.capture.isOpened():
@@ -455,6 +461,8 @@ class Window:
                 self.timer = self.root.after(15, self.tick)
                 return
             faces = self.reader(image, palette=self.palette) if self.palette else self.reader(image)
+            if self.memory is not None:
+                faces = self.memory.step(ms, image, faces, self.palette)
             sample, title, hint = self.probe.step(ms, faces, image)
             phase = self.phase+1 if self.baseline else None
             if self.recording is not None:
@@ -504,6 +512,7 @@ class Window:
         self.finish_recording()
         self.record.configure(state="disabled")
         self.palette = self.scan = self.probe = None
+        self.memory = None
         self.action.pack_forget()
         self.video.delete("scan")
         self.video.delete("outline")
@@ -529,9 +538,13 @@ def main():
     parser.add_argument("--cuda", action="store_true")
     parser.add_argument("--scan", action="store_true", help="Calibrate and read a solved or scrambled cube")
     parser.add_argument("--baseline", action="store_true", help="Guide four manual test steps with Next step or Space")
+    parser.add_argument("--temporal", action="store_true", help="Try the experimental tracker with a guided scan")
     args = parser.parse_args()
+    if args.temporal and not args.scan:
+        parser.error("--temporal needs --scan for calibrated color votes")
     reader = GridReader(cuda=args.cuda)
-    window = Window(tk.Tk(), reader, args.device, guided=args.scan, baseline=args.baseline)
+    window = Window(tk.Tk(), reader, args.device, guided=args.scan, baseline=args.baseline,
+                    temporal=args.temporal)
     try:
         window.root.mainloop()
     finally:

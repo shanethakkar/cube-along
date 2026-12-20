@@ -21,6 +21,7 @@ class Face:
     corners: np.ndarray
     stickers: str  # R L D F B U denote colors, ? means no reliable observation
     votes: np.ndarray | None = None  # calibrated pixel fractions, columns in palette order
+    projected: bool = False  # grid carried from a previous detection, colors sampled now
 
     def project(self, points):
         return project_grid(self.corners, points)

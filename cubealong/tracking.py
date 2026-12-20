@@ -282,7 +282,7 @@ class Tracker:
 
 def measured_faces(row):
     return [Face(f["confidence"], np.float32(f["corners"]), f["stickers"],
-                 np.float32(f["votes"]) if "votes" in f else None)
+                 np.float32(f["votes"]) if "votes" in f else None, projected=f.get("projected", False))
             for f in row["faces"]]
 
 

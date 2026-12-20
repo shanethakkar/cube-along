@@ -7,23 +7,29 @@ from pathlib import Path
 
 from cubealong.batch import recording_start, reference_moves
 from cubealong.motion import Flow
+from cubealong.occlusion import mask_whites
 from cubealong.scan import TOP, face_points
 from cubealong.settled import SettledTracker
+from cubealong.temporal import TemporalTracker
 from cubealong.tracking import common_length, load_grids, measured_faces, starting_cube
 
 
-def check(clip, path):
+def check(clip, path, *, temporal=False):
     header, rows = load_grids(path)
     with (clip/"video.mp4").open("rb") as stream:
         if header["sha256"] != hashlib.file_digest(stream, "sha256").hexdigest():
             raise ValueError("Grids belong to a different recording")
     scramble, scan = recording_start(json.loads((clip/"scramble.json").read_text()))
     state = starting_cube(scramble, scan)
-    tracker = SettledTracker({f: "".join(state[p] for p in face_points(f)) for f in TOP})
+    tracker_type = TemporalTracker if temporal else SettledTracker
+    tracker = tracker_type({f: "".join(state[p] for p in face_points(f)) for f in TOP})
     locked = stop = None
     for row in rows:
         flow = Flow(**row["flow"]) if row.get("flow") else None
-        sample = tracker.step(row["frame"]*1000/header["fps"], measured_faces(row), flow)
+        faces = measured_faces(row)
+        if "covered" in row:
+            faces = mask_whites(faces, row["covered"])
+        sample = tracker.step(row["frame"]*1000/header["fps"], faces, flow)
         if locked is None and tracker.locked:
             locked = row["frame"]
         if sample["decision"] == "rescan":
@@ -45,5 +51,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("clip", type=Path)
     parser.add_argument("grids", type=Path)
+    parser.add_argument("--temporal", action="store_true")
     args = parser.parse_args()
-    check(args.clip, args.grids)
+    check(args.clip, args.grids, temporal=args.temporal)

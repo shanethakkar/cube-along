@@ -256,3 +256,73 @@ The overhead footage was dark and the cube was small and frequently outside the 
 ```bash
 PYTHONPATH=. .venv/bin/python tests/check_views.py local-data/views/*.webm local-data/views/*.ogv
 ```
+
+## Tracking across frames
+
+The experimental webcam path starts from the same calibrated scan. It compares sticker votes under the 24 possible orientations of a fitted cube. The last directly observed orientation can disambiguate a partial view for up to 350 ms. If one side disappears, a small change of position, scale or roll of the primary face can carry the adjacent grid for at most 450 ms. Each frame supplies fresh pixels. The center must still agree. A projected grid cannot initialize the grip or independently confirm a move.
+
+For each of the 18 legal outer turns, the tracker scores different onset times against an unchanged cube over the last 450 ms. It uses a weighted log score from color votes, with much lower weight for undecided patches. These scores are heuristic, not calibrated probabilities. A turn requires repeated changes at distinct stickers, a margin over rivals and supporting evidence from a directly registered view. The existing short two-turn search still requires an observed intermediate change. Possible hidden turns require repeated direct evidence to rule out. Lesson prompts never enter the scores.
+
+### Development results
+
+Same calibrated proxy and isolated windows on `bef12b32` as the [motion and history checks](#reproduce-motion-and-history-checks). Each window starts with a known state. Some windows overlap.
+
+| Tracker | Exact singles | Exact pairs | Single confirmation median / max |
+| --- | ---: | ---: | ---: |
+| Default probe | 18/26 | 11/22 | 242 / 692 ms |
+| Experimental | 21/26 | 13/22 | 217 / 558 ms |
+
+Timing uses frame timestamps from labeled onset to confirmation in exact windows only. It excludes processing time. The new tracker lacked a starting grip in two singles and missed three. Neither tracker gave an incorrect single. Both combined one pair of quarter turns into a half turn. The experimental tracker also lacked three pair starts, missed two pairs and returned three partial pairs. Removing motion or disabling grid projection left the experimental counts unchanged here.
+
+On the three [uninterrupted speed solves](#uninterrupted-speed-solves), both probes with proxy colors matched only the first move of `0565964f` and none on the other two. The experimental tracker asked to rescan at frame 1432 on the first, never locked on `4a465bd7` and acquired a grip without confirming moves on `4c1330a4`. Neither probe reliably follows a fast solve. Across synthetic seeds 71 and 2026 the experimental path recovered 203/216 occluded turns and withheld all 648 regrips, hidden changes and noisy idle trials. These tests supply synthetic observations.
+
+### Reproduce the comparison
+
+After the default [tracking setup](README.md#perspective-grids-and-pose), run from the project root. Use `--cuda` with the GPU environment for the first corner extraction if desired.
+
+```bash
+export PYTHONPATH=.
+run=$(mktemp -d local-data/temporal.XXXXXXXX)
+clip=$(echo local-data/cubed-v1/captures/bef12b32*)
+py=.venv/bin/python
+"$py" tests/check_camera_replay.py "$run/corners" "$run/base.jsonl"
+"$py" tests/check_camera_replay.py "$run/corners" "$run/bridge.jsonl" --bridge
+"$py" tests/check_settled.py "$run/base.jsonl" --pairs
+"$py" tests/check_settled.py "$run/bridge.jsonl" --temporal --pairs
+"$py" tests/check_settled.py "$run/base.jsonl" --temporal --no-motion
+for seed in 71 2026; do "$py" tests/check_angles.py --temporal --seed "$seed"; done
+"$py" tests/check_onset.py "$run/base.jsonl"
+```
+
+For each additional speed solve in the uninterrupted replay commands, use `--bridge` with the proxy pass and `--temporal` with `tests/check_stream.py`. Keep the original pass in a separate output file.
+
+### Optional model experiments
+
+We tested two [Torchvision RAFT](https://docs.pytorch.org/vision/stable/auto_examples/others/plot_optical_flow.html) models on 192-pixel square crops around the previous grid. They supplied dense motion for the same sliding-row test. [MediaPipe Hand Landmarker](https://ai.google.dev/edge/mediapipe/solutions/vision/hand_landmarker/python) estimated fingertips in a separate pass. Because a hand can be behind a cube, this trial only masked white readings at potential overlaps. Neither approach changed the experimental counts of 21 singles and 13 pairs on the public windows. Median added model stage times on a development machine were about 18 and 22 ms per frame for small and large RAFT on an RTX 3070 and 22 ms for the hand pass on CPU. These are single-run measurements. All three stay outside the live path.
+
+Use a separate environment for these optional benchmarks. Model downloads and Python packages can take several GB. Torchvision fetches its weights on first use. The scripts process video locally.
+
+```bash
+python3 -m venv "$run/models"
+models="$run/models/bin/python"
+"$models" -m pip install mediapipe==0.10.35 opencv-contrib-python==5.1.0.95 pillow==13.0.0 torch==2.10.0 torchvision==0.25.0
+export TORCH_HOME="$run/torch"
+curl -fL https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task -o "$run/hand.task"
+echo "fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1  $run/hand.task" | sha256sum --check
+cp -n "$run/hand.task" checkpoints/hand_landmarker.task
+for model in fingers small large; do
+  "$models" tests/measure_temporal.py "$clip/video.mp4" "$run/base.jsonl" "$run/$model.jsonl" --model "$model"
+  "$py" tests/check_settled.py "$run/$model.jsonl" --temporal
+  "$py" tests/check_settled.py "$run/$model.jsonl" --temporal --pairs
+done
+```
+
+A separate logistic regression in `tests/check_onset.py` predicts whether the current frame lies in the first 16 source frames after a logged onset. Features use only current and preceding camera pixels. The first two thirds of the public recording supplied 952 training examples. The last third supplied 468 test examples with 135 positives, leaving a half-second buffer on either side of the split. Frames without detections were excluded. The synthetic examples use a rotating 3D sticker model, varying camera angle, color cast and noise.
+
+| Training examples | Frame precision | Frame recall |
+| --- | ---: | ---: |
+| 400 synthetic | 42% | 81% |
+| 952 recorded | 86% | 37% |
+| Combined | 72% | 46% |
+
+The classifier misses too much activity or produces too many false signals to gate live recognition. This measures proximity to a turn onset on part of one solve. It cannot identify a turn or establish performance on a new player. No model is saved.

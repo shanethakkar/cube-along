@@ -6,8 +6,10 @@ import json
 from pathlib import Path
 
 from cubealong.geometry import moved
+from cubealong.occlusion import mask_whites
 from cubealong.scan import TOP, face_points
 from cubealong.settled import SettledTracker
+from cubealong.temporal import TemporalTracker
 from cubealong.tracking import load_grids, measured_faces, starting_cube
 
 CLIP = Path("local-data/cubed-v1/captures/bef12b32179b4409bbb45a032f2fec7a")
@@ -33,11 +35,13 @@ def trials(path, length=1):
         yield i, scan, rows[(start+3)//4:(stop+3)//4], events[i:i+length]
 
 
-def replay(scan, rows, *, motion=True):
-    tracker = SettledTracker(scan)
+def replay(scan, rows, *, motion=True, temporal=False):
+    tracker = TemporalTracker(scan) if temporal else SettledTracker(scan)
     for row in rows:
         frame = row["frame"]
         faces = measured_faces(row)
+        if "covered" in row:
+            faces = mask_whites(faces, row["covered"])
         if motion and row.get("flow"):
             from cubealong.motion import Flow
             sample = tracker.step(frame*1000/120, faces, Flow(**row["flow"]))
@@ -46,12 +50,15 @@ def replay(scan, rows, *, motion=True):
         yield frame, tracker.locked, tracker.moves.copy(), sample
 
 
-def check(path, length=1, *, motion=True):
+def check(path, length=1, *, motion=True, temporal=False):
     totals = Counter()
+    offsets = []
     for i, scan, rows, events in trials(path, length):
         expected = [e["move"] for e in events]
         acquired = early = False
-        for frame, locked, moves, _ in replay(scan, rows, motion=motion):
+        decisions = []
+        for frame, locked, moves, _ in replay(scan, rows, motion=motion, temporal=temporal):
+            decisions.extend([frame]*(len(moves)-len(decisions)))
             if frame < events[0]["frame"]:
                 acquired = locked
             if len(moves) > sum(frame >= e["frame"] for e in events):
@@ -64,8 +71,13 @@ def check(path, length=1, *, motion=True):
             result = "partial" if moves else "miss"
         else:
             result = "correct"
+            offsets.extend(round((frame-e["frame"])*1000/120) for frame, e in zip(decisions, events))
         totals[result] += 1
         print(i+1, expected, moves, result)
+    if offsets:
+        from statistics import median
+        print("Exact windows only, ms from labeled onset to confirmation, median/max",
+              median(offsets), max(offsets))
     print(dict(totals))
 
 
@@ -74,5 +86,6 @@ if __name__ == "__main__":
     parser.add_argument("path", type=Path)
     parser.add_argument("--pairs", action="store_true")
     parser.add_argument("--no-motion", action="store_true")
+    parser.add_argument("--temporal", action="store_true")
     args = parser.parse_args()
-    check(args.path, 2 if args.pairs else 1, motion=not args.no_motion)
+    check(args.path, 2 if args.pairs else 1, motion=not args.no_motion, temporal=args.temporal)

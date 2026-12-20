@@ -10,6 +10,7 @@ import cv2
 
 from check_settled import CLIP, check
 from compare_qbr import NAMES, palette, samples
+from cubealong.bridge import GridMemory
 from cubealong.calibration import Palette
 from cubealong.faces import Detector, Lighting, read_grids, resample
 from cubealong.motion import Motion
@@ -41,7 +42,7 @@ def extract(cache, clip, *, cuda=False):
         video.release()
 
 
-def measure(cache, output, clip, *, preset=False):
+def measure(cache, output, clip, *, preset=False, bridge=False):
     # The recording has no scan. Use the color examples from a different
     # clip. No turn information enters the detector or the color reader.
     lighting = Lighting() if preset else None
@@ -50,6 +51,7 @@ def measure(cache, output, clip, *, preset=False):
         colors = palette(list(samples()), None)
         calibrated = Palette({f: [colors[name]]*9 for f, name in NAMES.items()})
     motion = Motion()
+    memory = GridMemory() if bridge else None
     path = clip/"video.mp4"
     with path.open("rb") as source:
         digest = hashlib.file_digest(source, "sha256").hexdigest()
@@ -59,6 +61,8 @@ def measure(cache, output, clip, *, preset=False):
             header = json.loads(next(stream))
             if header["sha256"] != digest or header["stride"] != 4:
                 raise ValueError("Use a stride-four cache from the same video")
+            if memory:
+                header["bridge"] = True
             print(json.dumps(header), file=dest)
             for i in range(header["frames"]):
                 if not video.grab():
@@ -73,10 +77,14 @@ def measure(cache, output, clip, *, preset=False):
                 faces = read_grids(image, detected, lighting, palette=calibrated)
                 if lighting and lighting.finish_frame():
                     faces = resample(image, faces)
+                if memory:
+                    faces = memory.step(1000*i/header["fps"], image, faces, calibrated)
                 flow = motion.step(1000*i/header["fps"], image, faces)
                 rows = []
                 for f in faces:
                     row = dict(corners=f.corners.tolist(), stickers=f.stickers, confidence=f.confidence)
+                    if f.projected:
+                        row["projected"] = True
                     if f.votes is not None:
                         row["votes"] = f.votes.round(4).tolist()
                     rows.append(row)
@@ -92,9 +100,12 @@ if __name__ == "__main__":
     parser.add_argument("--clip", type=Path, default=CLIP)
     parser.add_argument("--preset", action="store_true", help="Use automatic lighting profiles")
     parser.add_argument("--cuda", action="store_true")
+    parser.add_argument("--bridge", action="store_true", help="Remeasure temporarily missing adjacent sides")
     args = parser.parse_args()
+    if args.bridge and args.preset:
+        parser.error("--bridge requires calibrated colors")
     if not args.cache.exists():
         extract(args.cache, args.clip, cuda=args.cuda)
-    measure(args.cache, args.output, args.clip, preset=args.preset)
+    measure(args.cache, args.output, args.clip, preset=args.preset, bridge=args.bridge)
     if args.clip.resolve() == CLIP.resolve():
-        check(args.output)
+        check(args.output, temporal=args.bridge)

@@ -55,7 +55,7 @@ class ControlsTests(unittest.TestCase):
         camera.return_value.read.return_value = (True, np.zeros((720, 1280, 3), np.uint8))
         reader = Mock(return_value=[])
         reader.detect.return_value = []
-        window = Window(root, reader, 0, guided=True, baseline=True)
+        window = Window(root, reader, 0, guided=True, baseline=True, temporal=True)
         window.toggle()
         window.advance()
         self.assertEqual(window.phase, 0)
@@ -65,6 +65,8 @@ class ControlsTests(unittest.TestCase):
         window.show_scan()
         window.action.invoke()
         self.assertIn("1/4", window.status["text"])
+        from cubealong.temporal import TemporalTracker
+        self.assertIsInstance(window.probe.tracker, TemporalTracker)
         window.action.invoke()
         self.assertEqual(window.advance(), "break")
         sample = dict(decision="rescan", faces=2, visible=13, view="Colors disagree")
@@ -82,6 +84,7 @@ class ControlsTests(unittest.TestCase):
         window.action.invoke()
         camera.return_value.release.assert_called_once()
         self.assertIsNone(window.capture)
+        self.assertIsNone(window.memory)
         self.assertFalse(window.action.winfo_manager())
         window.toggle()
         window.action.invoke()

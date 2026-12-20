@@ -51,6 +51,17 @@ After a scan, a small angled side can supplement one larger face if its sticker 
 
 **Stop camera** releases the device. Escape closes the window. The probe prints diagnostic counts and estimated moves to the terminal. The player-facing 3D coach is still ahead.
 
+### Experimental tracking across frames
+
+Try the same guided check with `--temporal`. The default remains available for comparison. This experiment uses the existing vision installation. It does not require a GPU, hand model or recording.
+
+```bash
+.venv/bin/python -m cubealong.probe --device 0 --scan --baseline --temporal
+.venv/bin/python -m unittest discover -s tests -p 'test_temporal.py'
+```
+
+The tracker compares recent sticker readings against different legal turns and possible start times. An amber outline means it briefly followed a side from the last detected pair. It samples that side again in each new frame. A projected grid alone cannot confirm a turn. When uncertain, pause and tilt the whole cube to show another center. This experiment is intended for slow turns. It can miss changes and lose the state during a sequence. See the [replay results and optional model experiments](COMPARISON.md#tracking-across-frames).
+
 ### Optional local recording
 
 Recording starts off each time. With FFmpeg and libx264 installed, click **Record** during the turn check to save a silent copy of the 432 × 768 center crop without overlays. In guided mode the button becomes available after **Check a turn**. **Stop recording** saves the clip and leaves the camera running. **Stop camera** or Escape also finishes the recording.

@@ -100,7 +100,7 @@ def show_pair(state, pair):
     return [Face(.9, xy, visible[f]) for f, xy in project(45, 0)]
 
 
-def turns(seed):
+def turns(seed, tracker_type=SettledTracker):
     results = {}
     for condition in CONDITIONS:
         rng = np.random.default_rng(seed)
@@ -112,7 +112,7 @@ def turns(seed):
                 state = SOLVED
                 for token in rng.choice(TURNS, 15):
                     state = moved(state, token)
-                tracker = SettledTracker(grids(state))
+                tracker = tracker_type(grids(state))
                 pair = None
                 for frame, faces in enumerate(sequence(rng, state, move, angle, condition)):
                     info = tracker.step(50*frame, faces)
@@ -176,5 +176,9 @@ def lighting(seed):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed", type=int, default=71)
+    parser.add_argument("--temporal", action="store_true")
     args = parser.parse_args()
-    print(json.dumps(dict(seed=args.seed, lighting=lighting(args.seed), turns=turns(args.seed)), indent=2))
+    from cubealong.temporal import TemporalTracker
+    tracker_type = TemporalTracker if args.temporal else SettledTracker
+    print(json.dumps(dict(seed=args.seed, lighting=lighting(args.seed),
+                          turns=turns(args.seed, tracker_type)), indent=2))
