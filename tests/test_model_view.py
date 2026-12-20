@@ -20,6 +20,38 @@ from cubealong.settled import observation
 
 
 class ModelTests(unittest.TestCase):
+    def test_steady_grip_rejects_noise_but_follows_a_deliberate_tilt(self):
+        model = CubeView()
+        model.update(0, PLAYER, [])
+        for i in range(1, 21):
+            angle = np.deg2rad(5*(-1)**i)
+            model.update(i*60, cv2.Rodrigues(np.array([angle, 0., 0.]))[0] @ PLAYER, [])
+            self.assertLess(np.linalg.norm(cv2.Rodrigues(model.rotation @ PLAYER.T)[0]),
+                            np.deg2rad(2))
+        target = cv2.Rodrigues(np.deg2rad([20., 0., 0.]))[0] @ PLAYER
+        for i in range(21, 26):
+            model.update(i*60, target, [])
+        self.assertLess(np.linalg.norm(cv2.Rodrigues(model.rotation @ target.T)[0]),
+                        np.deg2rad(4))
+
+    def test_single_plane_tilt_flip_and_one_frame_jump_do_not_move_model(self):
+        model = CubeView()
+        view = [Face(.95, corners, f*9) for f, corners in project(20, 20)]
+        _, pose, fits = observation(view)
+        model.follow(0, pose, fits, [])
+        start = model.rotation.copy()
+        _, partial, choices = observation(view[:1])
+        jump = cv2.Rodrigues(np.deg2rad([40., 0., 0.]))[0]
+        model.follow(50, partial, choices, [], continued=jump @ start)
+        np.testing.assert_allclose(model.rotation, start)
+        pose.rotation = jump @ pose.rotation
+        model.follow(100, pose, fits, [])
+        self.assertEqual(model.seen, 50)
+        np.testing.assert_allclose(model.rotation, start)
+        model.follow(150, pose, fits, [])
+        self.assertEqual(model.seen, 150)
+        self.assertGreater(np.linalg.norm(model.rotation-start), .3)
+
     def test_player_right_is_camera_left(self):
         # White up, green facing the player, red on the player's right.
         for temporal in (False, True):

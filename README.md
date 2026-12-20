@@ -52,7 +52,7 @@ Omit both `--scan` and `--rotate` for a quicker check that assumes a solved cube
 
 The middle panel shows the estimated 54-sticker layout after the tracker finds your grip. **Your view** assumes a front-facing camera opposite you, with a slightly raised viewpoint to reveal the top and right edges. **Camera view** shows the side facing the lens, in the same orientation as the preview. The three center labels below the model always refer to your grip. The model follows observed changes of grip and animates a layer once a move is confirmed.
 
-**Following a partial view** means the display can still follow a small change in angle when only one center is clear. This uses the last grip and the visible grid. It adds no evidence to the turn detector. **Holding last grip** freezes the last reliable orientation. Show two centers again to recover after a gap. A missed turn can leave the remembered layout wrong even when the grip is right.
+**Following a partial view** means the display can follow the roll of a familiar face while holding its last tilt. The model smooths small changes in angle and waits for a second reading before accepting an abrupt jump. This display filter adds no evidence to the turn detector. **Holding last grip** freezes the last reliable orientation. Show two centers again to recover after a gap. A missed turn can leave the remembered layout wrong even when the grip is right.
 
 The on-screen history uses the nearest grip at confirmation. For example, turning the orange center when it is on top displays `U`, even though the terminal and recording use the fixed orange code `L`. Past labels stay unchanged after a regrip. Two turns recognized together use the same grip. A question mark means the relative face was unclear. Read clockwise and counterclockwise looking directly at the turning face. **Check mismatch** means the estimated sequence differs from a quarter turn and its undo. The tracker can misread the face or miss a turn. It does not use the instructions as evidence.
 
@@ -86,9 +86,13 @@ Use the experimental `--estimate` mode with the [existing vision setup](#perspec
 ```bash
 .venv/bin/python -m cubealong.probe --device 0 --scan --baseline --estimate
 .venv/bin/python -m unittest discover -s tests -p 'test_estimation.py'
+.venv/bin/python -m unittest discover -s tests -p 'test_refine.py'
+.venv/bin/python -m unittest discover -s tests -p 'test_model_view.py'
 ```
 
 After the scan, let the camera see two centers. Try two quick turns, then pause. Keep your grip and tilt the whole cube to reveal a second side if asked. The preview reports grip and sticker layout separately.
+
+When center readings are missing, the estimator can fit several detected outlines to a single 3D cube and sample stickers again where the grids should meet. With just one readable face it can also project a neighboring grid. It checks for an edge at the far side, an adjacent center color and enough visible stickers. If several projections fit, it leaves the extra side out. **Amber outlines** mark estimated grids. Their colors come from the current frame. An estimated grid alone cannot establish a grip or confirm a turn. Glare, similar background colors and fingers can still produce incorrect readings.
 
 - **Likely layout** shows an amber warning. The 3D model is previewing a possible configuration. The move log and stored layout stay unchanged. A better view may replace or withdraw the preview.
 - **Layout recovered** updates the stored stickers from repeated views with two or more centers. The history starts with **…** when turn details are missing. Subsequent turns apply to the recovered cube.

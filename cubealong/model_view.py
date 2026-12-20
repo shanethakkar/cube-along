@@ -126,6 +126,7 @@ class CubeView:
         self.rotation = self.grip = self.seen = None
         self.partial = False
         self.outlines = {}
+        self.roll_target = self.jump = None
         self.history = []
         self.animation = []
 
@@ -147,25 +148,50 @@ class CubeView:
             return None, False
         return candidates[near[0]], not direct
 
+    def _partial_roll(self, outlines):
+        """A single plane can flip tilt solutions. Its edges still measure roll."""
+        common = outlines.keys() & self.outlines.keys()
+        if not common or self.roll_target is None:
+            return None
+        key = max(common, key=lambda k: np.linalg.norm(outlines[k]))
+        before, after = self.outlines[key], outlines[key]
+        # Corner numbering can cycle as a face rotates in the image.
+        aligned = max((np.roll(after, i, axis=0) for i in range(4)),
+                      key=lambda points: (before*points).sum())
+        cross = (before[:, 0]*aligned[:, 1]-before[:, 1]*aligned[:, 0]).sum()
+        roll = np.arctan2(cross, (before*aligned).sum())
+        if abs(roll) > .55:
+            return None
+        if abs(roll) > .055:
+            self.roll_target = cv2.Rodrigues(np.array([0., 0., roll]))[0] @ self.roll_target
+            self.outlines = outlines
+        return self.roll_target
+
     def follow(self, ms, pose, fits, moves, *, continued=None):
         """Carry the display through a partial view without changing the move search."""
         rotation, self.partial = self._read_grip(ms, pose, fits)
         if continued is not None:
             rotation, self.partial = continued, True
         if rotation is not None:
-            # A single plane can change the estimated tilt even if the cube
-            # hasn't moved. Compare against the last accepted outlines.
             outlines = {pose.colors[slots[4]]: f.corners-f.corners.mean(axis=0)
                         for f, slots in zip(pose.faces, pose.cells)
                         if pose.colors[slots[4]] and not f.projected}
-            common = outlines.keys() & self.outlines.keys()
-            if self.partial and common and all(
-                    np.linalg.norm(outlines[k]-self.outlines[k]) < .05*np.linalg.norm(outlines[k])
-                    for k in common):
-                rotation = self.rotation
+            if self.partial:
+                recent = self.seen is not None and ms-self.seen <= 250
+                rotation = self._partial_roll(outlines) if recent else None
+            elif self.rotation is not None and np.trace(rotation @ self.rotation.T) < 2.73:
+                # A change over 30 degrees needs a second nearby observation,
+                # including when a new face reappears after a gap.
+                last = self.jump
+                self.jump = ms, rotation
+                if last is None or ms-last[0] > 220 or np.trace(rotation @ last[1].T) < 2.88:
+                    rotation = None
             else:
-                self.outlines = outlines
+                self.jump = None
         self.update(ms, rotation, moves)
+        if rotation is not None and not self.partial:
+            self.outlines = outlines
+            self.roll_target = self.rotation
 
     def update(self, ms, rotation, moves):
         if rotation is not None:
@@ -174,10 +200,15 @@ class CubeView:
                 self.grip = None
             else:
                 delta = cv2.Rodrigues(rotation @ self.rotation.T)[0]
-                # Suppress sub-degree corner jitter without delaying a regrip.
-                if np.linalg.norm(delta) > .018:
-                    self.rotation = cv2.Rodrigues(.55*delta)[0] @ self.rotation
-            self.grip = nearest_grip(rotation, self.grip)
+                # Smooth on the rotation group. Follow a deliberate regrip
+                # faster than a few degrees of detector noise during a hold.
+                angle = np.linalg.norm(delta)
+                if angle > .045:
+                    speed = np.clip((angle-.045)/.23, 0, 1)
+                    dt = np.clip(ms-self.seen, 10, 85)
+                    gain = 1 - np.exp(-dt/(240-195*speed))
+                    self.rotation = cv2.Rodrigues(gain*delta)[0] @ self.rotation
+            self.grip = nearest_grip(self.rotation, self.grip)
             self.seen = ms
         added = moves[len(self.history):]
         if added:

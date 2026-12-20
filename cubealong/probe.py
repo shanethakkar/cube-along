@@ -15,6 +15,7 @@ from .geometry import COLORS, SOLVED, moved
 from .model_view import CubeView, ModelPanel, change_hint, layout_hint
 from .motion import Motion
 from .recording import Recording
+from .refine import cube_grids
 from .settled import SettledTracker
 from .temporal import TemporalTracker
 from .scan import TOP, read_scan
@@ -560,9 +561,12 @@ class Window:
                 self.video.itemconfigure(self.item, image=self.photo)
                 self.timer = self.root.after(15, self.tick)
                 return
-            faces = self.reader(image, palette=self.palette) if self.palette else self.reader(image)
-            if self.memory is not None:
-                faces = self.memory.step(ms, image, faces, self.palette)
+            if self.estimate and self.palette is not None:
+                faces = cube_grids(ms, image, self.reader.detect(image), self.palette, self.memory)
+            else:
+                faces = self.reader(image, palette=self.palette) if self.palette else self.reader(image)
+                if self.memory is not None:
+                    faces = self.memory.step(ms, image, faces, self.palette)
             sample, title, hint = self.probe.step(ms, faces, image)
             self.panel.update(self.probe.model, ms, sample)
             phase = self.phase+1 if self.baseline else None
