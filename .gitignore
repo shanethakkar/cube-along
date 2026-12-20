@@ -1,0 +1,23 @@
+# Private local configuration
+.env
+.env.*
+!.env.example
+
+# Private data and generated artifacts. Keep intentionally shared test fixtures separate.
+/local-data/
+/recordings/
+/checkpoints/
+
+# Local development files
+.venv/
+__pycache__/
+node_modules/
+.DS_Store
+
+# Original local handoff and private video captures
+/CubeAlong Codex Handoff*.zip
+*.[mM][pP]4
+*.[mM][oO][vV]
+*.[wW][eE][bB][mM]
+*.[mM][kK][vV]
+*.[aA][vV][iI]
