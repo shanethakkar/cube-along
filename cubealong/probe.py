@@ -16,6 +16,13 @@ TEXT = "#F3F6FA"
 MINT = "#64E4C5"
 AMBER = "#FFC174"
 MUTED = "#A8B6CA"
+CENTERS_BY_NAME = dict(U="white", R="red", F="green", D="yellow", L="orange", B="blue")
+
+
+def turn_label(move):
+    """The letter names a center color even when the player changes grip."""
+    direction = {"": "clockwise", "'": "counterclockwise", "2": "half turn"}[move[1:]]
+    return f"{CENTERS_BY_NAME[move[0]].capitalize()} center · {direction}"
 
 
 def center_view(frame):
@@ -126,10 +133,11 @@ class Probe:
     def instruction(self):
         if not self.moves:
             return "Grip found", "Turn any one face a quarter turn. Pause so we can check it."
+        if self.moves[0].endswith("2") or len(self.moves) > 2 or (
+                len(self.moves) == 2 and self.state != SOLVED):
+            return "Check mismatch", "I didn’t see one turn and its undo. Check the center color and restart from solved."
         if len(self.moves) == 1:
-            return "Turn detected", "Turn the same face back, then hold still."
-        if self.state != SOLVED:
-            return "Still scrambled", "Undo the last turn or restart with a solved cube."
+            return "Turn detected", "Check the center color below. Turn the same face back, then hold still."
         if not self.covered:
             return "Back to solved", "Cover the cube for one second. Uncover it without turning a layer."
         return "View recovered", "Check the dots and moves against your cube. Stop when finished."
@@ -161,8 +169,9 @@ class Window:
         self.status = label("Camera off", 23, TEXT, True)
         self.hint = label("Start with a solved cube. The preview shows the center of the camera image.", 15)
         self.stats = label("", 12, MUTED)
-        label("CONFIRMED TURNS", 11, MUTED, True)
+        label("ESTIMATED TURNS", 11, MUTED, True)
         self.history = label("—", 18, MINT, True)
+        self.latest = label("", 12, MUTED)
         self.button = tk.Button(side, command=self.toggle, text="Start camera",
                                 bg=MINT, fg=BG, font=("DejaVu Sans", 14, "bold"), pady=9)
         self.button.pack(side="bottom", fill="x", pady=(12, 0))
@@ -188,6 +197,7 @@ class Window:
         self.capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         self.button.configure(text="Stop camera", bg=AMBER)
         self.history.configure(text="—")
+        self.latest.configure(text="")
         self.tick()
 
     def tick(self):
@@ -211,6 +221,8 @@ class Window:
             faces_seen, visible = sample["faces"], sample.get("visible", 0)
             self.stats.configure(text=f"{sample['view']}\n{faces_seen} faces   /   {visible} stickers   /   {fps:.1f} fps")
             self.history.configure(text="  ".join(self.probe.moves[-8:]) or "—")
+            if self.probe.moves:
+                self.latest.configure(text=turn_label(self.probe.moves[-1]))
             self.timer = self.root.after(1, self.tick)
         except Exception:
             self.stop("Preview stopped because tracking failed. Check the terminal.")

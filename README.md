@@ -30,6 +30,8 @@ After installing tracking dependencies and downloading the face model, run the p
 
 The camera stays off until you click **Start camera**. The preview uses the middle of the camera image, without mirroring. Center a solved cube and tilt it until two or three faces are visible. Wait for **Grip found**, turn one face a quarter turn, pause, then turn it back. Cover the cube for a second and reveal it again. Compare the dots and turns against what you actually did. Hollow circles mean unreadable stickers. The test assumes a solved start and cannot verify hidden stickers. Restart from solved if it loses the state.
 
+Each estimated turn uses a fixed center color from the scan table below. For example, `L` refers to orange even if you held orange on top. Read clockwise and counterclockwise looking directly at that face. **Check mismatch** means the estimated sequence differs from a quarter turn and its undo. The tracker can misread the face or miss a turn. It does not use the instructions as evidence.
+
 For this slow webcam check, a view with fewer than two fitted faces or ten visible stickers cannot update the move search. If the first fit fails to attach a second face, the probe retries with a longer focal length for the cropped image. Brief uncertain views can keep the last instruction on screen for 250 ms. Amber and the visibility label indicate the current uncertainty.
 
 **Stop camera** releases the device. Escape closes the window. Only decision and visibility counts, grip status, first pause time and turn names go to the terminal. The probe has no video or audio recording, network upload or saved calibration. It tests visibility, turns and recovery. The player-facing 3D coach is still ahead.

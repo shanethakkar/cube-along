@@ -12,12 +12,25 @@ import numpy as np
 
 from cubealong.compare import compare, offline_moves
 from cubealong.geometry import SOLVED, moved
-from cubealong.probe import Probe, Window, center_view, preview, visibility
+from cubealong.probe import Probe, Window, center_view, preview, turn_label, visibility
 from cubealong.tracking import measured_faces
 from test_tracking import HEADER, sample
 
 
 class ProbeTests(unittest.TestCase):
+    def test_wrong_face_is_reported_instead_of_assuming_an_undo(self):
+        self.assertEqual(turn_label("L"), "Orange center · clockwise")
+        self.assertEqual(turn_label("R'"), "Red center · counterclockwise")
+        probe = Probe()
+        left = moved(SOLVED, "L")
+        for i, state in enumerate((SOLVED, left, moved(left, "R'"))):
+            faces = measured_faces(sample(0, state))
+            for j in range(10):
+                _, title, _ = probe.step((i*10+j)*40, faces)
+        self.assertEqual(probe.moves, ["L", "R'"])
+        self.assertEqual(title, "Check mismatch")
+        self.assertNotEqual(probe.state, SOLVED)
+
     def test_cropped_webcam_pose_can_recover_a_second_face(self):
         from cubealong.pose import fit_pose
         # Synthetic front and right faces with noisy corner estimates.
