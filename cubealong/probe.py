@@ -278,7 +278,7 @@ class Window:
         self.scan = self.palette = None
         mode = "State estimation" if estimate else "Experimental tracking" if temporal else "Webcam check"
         if models is not None:
-            mode = "Tracker comparison"
+            mode = "Live preview comparison"
         root.title(f"CubeAlong  /  {mode}")
         root.configure(bg=BG)
         root.resizable(False, False)
@@ -301,7 +301,7 @@ class Window:
             widget.pack(fill="x", pady=(6, 8))
             return widget
 
-        label("CUBEALONG    /    "+("TRACKER COMPARISON" if models is not None else "CAMERA CHECK"),
+        label("CUBEALONG    /    "+("PREVIEW COMPARISON" if models is not None else "CAMERA CHECK"),
               12, MINT, True)
         self.status = label("Camera off", 23, TEXT, True)
         if rotate:
@@ -636,7 +636,7 @@ class Window:
                 original = self.probe.tracker
                 info["differences"] = int((original.state != self.comparison.search.anchor).sum())
                 sample["comparison"] = info
-                self.panel.update(original, self.comparison, ms, sample)
+                self.panel.update(original, self.comparison, ms, sample, recording=self.recording is not None)
             phase = self.phase+1 if self.baseline else None
             if self.recording is not None:
                 try:
@@ -697,7 +697,8 @@ class Window:
             print("Readable grids per frame", dict(self.probe.grids), "Views", dict(self.probe.views),
                   "Grip found", self.probe.locked, "First pause (ms)", self.probe.first_pause, flush=True)
         if self.comparison is not None:
-            print("Experimental layout updates", self.comparison.changes,
+            print("Experimental display changes", self.comparison.preview.changes,
+                  "Supported updates", self.comparison.changes,
                   "Revisions", self.comparison.revisions, flush=True)
             self.comparison = None
         self.finish_recording()

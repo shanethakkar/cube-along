@@ -122,14 +122,14 @@ def outline(item, state):
     return faces
 
 
-def thumbnail(image, faces, center):
+def thumbnail(image, faces, center, *, size=384):
     """Follow the measured cube center causally, even across short detector gaps."""
     if faces:
         corners = np.vstack([f.corners for f in faces[:3]])
         middle = (corners.min(0)+corners.max(0))/2
         center = middle if center is None else .65*center+.35*middle
     x, y = center if center is not None else (216, 384)
-    patch = cv2.getRectSubPix(image, (384, 384), (float(x), float(y)))
+    patch = cv2.getRectSubPix(image, (size, size), (float(x), float(y)))
     return cv2.resize(patch, (64, 64), interpolation=cv2.INTER_AREA), center
 
 

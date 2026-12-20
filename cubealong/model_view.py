@@ -7,7 +7,7 @@ import numpy as np
 from PIL import Image
 
 from .calibration import NAMES
-from .geometry import COLORS, NORMALS, SOLVED, moved
+from .geometry import COLORS, NORMALS, SLICES, SOLVED, moved
 from .pose import ROTATIONS
 
 # OpenCV axes are image-right, down and away from the camera. The person
@@ -88,13 +88,13 @@ NORMALS_3D = np.array(_NORMALS, dtype=float)
 
 
 def render(state, basis, move=None, progress=0., size=340):
-    """Orthographic 3D projection, with a physically rotating outer layer."""
+    """Orthographic 3D projection, with a physically rotating layer."""
     points = PATCHES.copy()
     normals = NORMALS_3D.copy()
     if move:
-        axis = np.array(NORMALS[move[0]])
+        axis = np.array(NORMALS[SLICES.get(move[0], move[0])])
         angle = {"": -90, "'": 90, "2": -180}[move[1:]]
-        layer = CENTERS @ axis == 1
+        layer = CENTERS @ axis == (0 if move[0] in SLICES else 1)
         turn = cv2.Rodrigues(axis*np.deg2rad(angle*progress))[0]
         points[layer] = points[layer] @ turn.T
         normals[layer] = normals[layer] @ turn.T

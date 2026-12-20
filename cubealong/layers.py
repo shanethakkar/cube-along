@@ -1,9 +1,9 @@
-"""Measure a tentative outer-layer angle relative to the moving cube."""
+"""Measure tentative layer angles relative to the moving cube."""
 
 import cv2
 import numpy as np
 
-from .geometry import NORMALS
+from .geometry import NORMALS, SLICES
 from .motion import PROBES
 from .pose import POINTS, ROTATIONS, SLOTS
 
@@ -170,4 +170,102 @@ class LayerMotion:
             self.seed(ms, gray, image, pose, fits[0])
             if len(self.slots) < 8:
                 self.stamp = None
+        return None
+
+
+# A narrow moving strip can slide past two fixed edges that dominate optical
+# flow. Test where the measured colors would go under each physical slice.
+
+ANGLES = np.arange(-75, 76, 5)
+SLICE_ROTATIONS = {
+    name: np.array([cv2.Rodrigues(-np.deg2rad(a)*np.array(NORMALS[face]))[0].T
+                    for a in ANGLES])
+    for name, face in SLICES.items()
+}
+
+
+class SliceMotion:
+    """Compare a brief middle-layer twist against two stationary outer bands."""
+
+    def __init__(self):
+        self.stamp = self.active = None
+
+    def project(self, points):
+        xyz = points @ self.rotation.T + self.translation
+        return np.float32(self.center + self.focal*xyz[..., :2]/xyz[..., 2:])
+
+    def seed(self, ms, image, pose, fit):
+        cells = []
+        for face, slots in zip(pose.faces, pose.cells):
+            keep = np.array([c != "?" for c in face.stickers])
+            if face.visibility is not None:
+                keep &= face.visibility >= .5
+            cells.extend(SLOTS[fit, slots[keep]])
+        if len(cells) < 10:
+            return
+        self.stamp = ms
+        self.rotation = pose.rotation @ ROTATIONS[fit].T
+        self.focal, self.translation = pose.focal, pose.translation
+        self.center = np.array(image.shape[1::-1])/2
+        self.cells = CELLS[cells]
+        self.normals = np.sign(self.cells)*(abs(self.cells) > 1)
+        tangents = np.eye(3)[np.where(self.normals == 0)[1]].reshape(-1, 2, 3)
+        offsets = PROBES[0]-PROBES[0, 0]
+        self.points = self.cells[:, None] + offsets @ tangents
+        self.fixed = self.project(self.points)
+        self.reference = sample_colors(image, self.fixed)
+
+    def match(self, image):
+        baseline = np.abs(sample_colors(image, self.fixed)-self.reference).mean(axis=(1, 2))
+        if (baseline > 20).sum() < 2:
+            return None
+        proposals = []
+        for name, turns in SLICE_ROTATIONS.items():
+            if self.active and name != self.active:
+                continue
+            side = self.cells @ NORMALS[SLICES[name]]
+            moving = abs(side) < .5
+            # A whole-cube rotation moves at least one of these outer bands.
+            steady = baseline < 18
+            if (moving.sum() < 3 or (steady & (side > .5)).sum() < 2 or
+                    (steady & (side < -.5)).sum() < 2 or steady[~moving].mean() < .8):
+                continue
+            paths = self.points[moving].reshape(-1, 3) @ turns
+            colors = sample_colors(image, self.project(paths)).reshape(len(turns), -1, len(PROBES[0]), 3)
+            visible = self.normals[moving] @ turns @ self.rotation[2] < -.16
+            error = np.abs(colors-self.reference[moving]).mean(axis=(2, 3))
+            gain = (np.minimum(baseline[moving], 75)-np.minimum(error, 75))*visible
+            scores = gain.sum(axis=1)
+            valid = ((gain > 15) & (error < 30)).sum(axis=1) >= 2
+            if self.active:
+                valid &= abs(ANGLES-self.angle) <= 30
+            else:
+                valid &= abs(ANGLES) <= 35
+            scores[~valid] = 0
+            i = scores.argmax()
+            if scores[i] >= 95:
+                proposals.append((scores[i], name, int(ANGLES[i])))
+        proposals.sort(reverse=True)
+        if proposals and (len(proposals) == 1 or proposals[1][0] < .7*proposals[0][0]):
+            return proposals[0][1:]
+        return None
+
+    def step(self, ms, image, pose, fits, *, reset=False):
+        if reset or image is None:
+            self.stamp = self.active = None
+            return None
+        if (self.stamp is not None and ms-self.stamp < 550 and
+                0 < ms-self.last <= 120 and np.array_equal(self.center*2, image.shape[1::-1])):
+            result = self.match(image)
+            if result:
+                name, angle = result
+                repeat = self.active == name
+                self.active, self.angle, self.last = name, angle, ms
+                if repeat and abs(angle) >= 20:
+                    return name+("'" if angle < 0 else ""), abs(angle)/90
+                return None
+        self.stamp = self.active = None
+        if pose is not None and len(fits) == 1 and not any(f.projected for f in pose.faces):
+            self.seed(ms, image, pose, fits[0])
+            self.last = ms
         return None

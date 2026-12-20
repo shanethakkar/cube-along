@@ -11,6 +11,9 @@ COLORS = {
     "R": (218, 44, 55), "L": (255, 139, 23), "U": (243, 244, 242),
     "D": (248, 213, 37), "F": (26, 171, 91), "B": (37, 103, 231),
 }
+# Middle slices follow the L, D and F turn directions respectively. They
+# affect centers, so only use these physical transforms for transient motion.
+SLICES = {"M": "L", "E": "D", "S": "F"}
 TURNS = tuple(face + suffix for face in NORMALS for suffix in ("", "'", "2"))
 REGRIPS = ("y", "y'", "y2")
 
@@ -35,7 +38,7 @@ SOLVED = {
 
 def rotation(move, fraction=1):
     """Return a point transform. A clockwise move is negative around its normal."""
-    axis = NORMALS["U" if move in REGRIPS else move[0]]
+    axis = NORMALS["U" if move in REGRIPS else SLICES.get(move[0], move[0])]
     angle = radians({"": -90, "'": 90, "2": -180}[move[1:]] * fraction)
     c, s = cos(angle), sin(angle)
 
@@ -45,6 +48,8 @@ def rotation(move, fraction=1):
                      for x, v, n in zip(point, cross(axis, point), axis))
 
     def applies(center):
+        if move[0] in SLICES:
+            return abs(dot(axis, center)) < .5
         return move in REGRIPS or dot(axis, center) > 0.5
 
     return applies, rotate

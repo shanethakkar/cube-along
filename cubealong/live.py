@@ -4,8 +4,10 @@ from collections import deque
 
 import numpy as np
 
+from .layers import LayerMotion, SliceMotion
 from .model_view import CubeView
-from .recovery import Recovery, TurnGate, measure
+from .preview import GripCandidates, PreviewTracker
+from .recovery import TurnGate
 from .teacher import thumbnail
 from .tracking import initial_state
 
@@ -15,6 +17,27 @@ def history_indices(times, history, *, latest=False):
     offsets = np.arange(history-1, -1, -1)*(1000/30)
     ends = times[-1:] if latest else times
     return np.maximum(0, np.searchsorted(times, ends[:, None]-offsets, side="right")-1)
+
+
+class AdaptiveCrop:
+    """Keep nearby and distant cubes legible to the same temporal models."""
+
+    def __init__(self):
+        self.widths = deque(maxlen=15)
+        self.center = None
+        self.size = 384
+
+    def update_size(self, faces):
+        spans = [np.ptp(f.corners, axis=0).max() for f in faces if not f.projected]
+        if spans:
+            self.widths.append(max(spans))
+            self.size = int(np.clip(np.median(self.widths)*2.6, 160, 384))
+        return self.size
+
+    def step(self, image, faces):
+        self.update_size(faces)
+        crop, self.center = thumbnail(image, faces, self.center, size=self.size)
+        return crop
 
 
 class LiveModels:
@@ -36,16 +59,20 @@ class LiveModels:
         return float(motion[0]), prob[0]
 
 
-class LiveRecovery:
+class LiveRecovery(PreviewTracker):
     """A fresh search and short crop history for each accepted scan."""
 
     def __init__(self, models, scan=None, *, rapid=True):
         self.models = models
         start = initial_state([] if scan is None else None, scan)
-        self.search = Recovery(start, partial=True, rapid=rapid)
+        super().__init__(start, rapid)
         self.view = CubeView()
+        self.grips = GripCandidates()
+        self.motion = LayerMotion()
+        self.slice_motion = SliceMotion()
+        self.layer = self.last_outer = None
         self.frames = deque()
-        self.center = None
+        self.crop = AdaptiveCrop()
         self.changes = self.revisions = 0
         self.last_update = None
 
@@ -53,23 +80,28 @@ class LiveRecovery:
         if self.frames and ms-self.frames[-1][0] > 400:
             # No timing evidence across a capture interruption.
             self.frames.clear()
-            self.center = None
+            self.crop = AdaptiveCrop()
             self.search.gate = TurnGate(self.search.rapid)
             self.search.misses = 0
-        thumb, self.center = thumbnail(image, faces, self.center)
-        self.frames.append((ms, thumb))
+        self.frames.append((ms, self.crop.step(image, faces)))
         # Keep one sample at or before the oldest requested time (300 ms).
         while len(self.frames) > 1 and self.frames[1][0] <= ms-300:
             self.frames.popleft()
         times, frames = zip(*self.frames)
         activity, prob = self.models(np.asarray(times), np.stack(frames))
-        pose, fits, views, patterns = measure(faces)
-        self.view.follow(ms, pose, fits, [])
-        update = self.search.camera(ms, views, patterns, activity, prob)
+        before = self.preview.changes
+        pose, fits, views, patterns, update = self.observe(ms, faces, activity, prob)
+        self.grips.follow(self.view, ms, pose, fits)
         if update is not None:
             self.changes += 1
             self.revisions += int(self.search.revised)
             self.last_update = ms
+        changed = before != self.preview.changes
+        outer = self.motion.step(ms, image, pose, fits, reset=changed)
+        middle = self.slice_motion.step(ms, image, pose, fits, reset=changed)
+        # A single flow spike during a regrip must not animate a twist.
+        same = outer and self.last_outer and outer[0] == self.last_outer[0]
+        self.layer = middle or (outer if same else None)
         if not len(views):
             status = "partial" if patterns else "lost"
         elif len(views) > 1 or self.view.seen != ms:
@@ -80,6 +112,20 @@ class LiveRecovery:
             status = "checking"
         else:
             status = "consistent"
+        if status == "consistent" or self.view.seen is None or ms-self.view.seen > 180:
+            self.layer = self.last_outer = None
+        else:
+            self.last_outer = outer
         return dict(status=status, updated=update is not None, revised=self.search.revised,
                     changes=self.changes, revisions=self.revisions,
-                    mode="combined" if self.search.rapid else "partial")
+                    mode="combined" if self.search.rapid else "partial",
+                    crop=self.crop.size, margin=round(self.margin, 3),
+                    grip_options=0 if self.grips.angles is None else len(self.grips.angles),
+                    partial_grip=self.view.partial,
+                    grip_age_ms=ms-self.view.seen if self.view.seen is not None else None,
+                    preview_changes=self.preview.changes, reason=self.preview.reason,
+                    age_ms=ms-self.preview.changed_at if self.preview.changed_at is not None else None,
+                    tentative=not np.array_equal(self.preview.state, self.search.anchor),
+                    stale=self.preview.stale(ms),
+                    layer=(dict(move=self.layer[0], degrees=round(self.layer[1]*90))
+                           if self.layer else None))

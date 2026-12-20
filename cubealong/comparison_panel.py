@@ -3,8 +3,9 @@
 import numpy as np
 
 from .estimation import sticker_map
-from .geometry import COLORS
+from .geometry import COLORS, SLICES
 from .model_view import CAMERA, LABELS, PANEL, PLAYER, PRESENTATION, render
+from .vision import FACES
 
 TEXT, MUTED = "#F3F6FA", "#A8B6CA"
 MINT, AMBER, BLUE = "#64E4C5", "#FFC174", "#95C3FF"
@@ -92,7 +93,7 @@ class ComparisonPanel:
         c.itemconfigure(self.help, text="The original tracker names turns. The experiment checks sticker layouts "
                                       "and can recover across missed turns.")
 
-    def update(self, original, experiment, ms, sample):
+    def update(self, original, experiment, ms, sample, *, recording=False):
         from PIL import ImageTk
 
         c, view = self.canvas, experiment.view
@@ -104,42 +105,70 @@ class ComparisonPanel:
         basis = comparison_basis(view.rotation, self.camera)
         search = experiment.search
         left = original.estimate if self.guesses else original.state
-        right = search.states[0] if self.guesses else search.anchor
+        right = search.states[0] if self.guesses else experiment.preview.state
+        info = sample["comparison"]
+        layer = None if self.guesses else experiment.layer
+        held = info["stale"] or ms-view.seen > 300
+        if recording:
+            info["display"] = dict(
+                guesses=self.guesses, camera=self.camera,
+                original="".join(FACES[x] for x in left),
+                experimental="".join(FACES[x] for x in right),
+                rotation=view.rotation.round(5).tolist(), held=held,
+                differences=int(np.count_nonzero(left != right)))
         for i, state in enumerate((left, right)):
-            key = (basis.tobytes(), state.tobytes())
+            twist = layer if i else None
+            dim = (i == 1 and held) or ms-view.seen > 300
+            key = (basis.tobytes(), state.tobytes(), twist, dim)
             if key == self.keys[i]:
                 continue
             self.keys[i] = key
             if i and key == self.keys[0]:
                 self.photos[i] = self.photos[0]
             else:
-                self.photos[i] = ImageTk.PhotoImage(render(sticker_map(state), basis, size=self.size))
+                picture = render(sticker_map(state), basis, *(twist or ()), size=self.size)
+                if dim:
+                    from PIL import ImageEnhance
+                    picture = ImageEnhance.Brightness(picture).enhance(.55)
+                self.photos[i] = ImageTk.PhotoImage(picture)
             c.itemconfigure(self.images[i], image=self.photos[i])
 
         ready = sample["decision"] == "ready" and original.locked
         first = ("Needs rescan" if sample["decision"] == "rescan" else
                  "Finding grip" if not original.locked else
                  "Checking" if not ready else "Tracking")
-        info = sample["comparison"]
         second = {"lost": "View lost", "partial": "Partial view", "checking": "Checking",
                   "consistent": "Visible colors fit"}[info["status"]]
-        if (info["status"] == "consistent" and not self.guesses and
-                experiment.last_update is not None and ms-experiment.last_update < 400):
+        verified = info["status"] == "consistent" and not info["tentative"]
+        if self.guesses:
+            first = second = "Current guess"
+        elif layer:
+            second = "Slice in motion" if layer[0][0] in SLICES else "Layer in motion"
+        elif held:
+            second = "Holding preview" if info["tentative"] else "Holding layout"
+        elif info["tentative"]:
+            second = "Tentative layout"
+        elif (verified and experiment.last_update is not None and ms-experiment.last_update < 400):
             second = "Layout updated"
-        for i, (label, clear) in enumerate(((first, ready), (second, info["status"] == "consistent"))):
-            c.itemconfigure(self.notes[i], text=label, fill=MINT if clear and current else AMBER)
+        for i, (label, clear) in enumerate(((first, ready), (second, verified and not held and not layer))):
+            good = clear and current and not self.guesses
+            c.itemconfigure(self.notes[i], text=label, fill=MINT if good else AMBER)
         c.itemconfigure(self.details[0], text=f"{len(original.moves)} turns logged")
-        c.itemconfigure(self.details[1], text=f"{info['changes']} provisional updates")
+        c.itemconfigure(self.details[1], text=f"{info['preview_changes']} layout changes")
         count = int(np.count_nonzero(left != right))
         summary = f"{count} stickers differ" if count else "Both layouts match"
         if self.guesses:
             summary = "Guesses · " + summary
+        elif layer:
+            summary = "Checking the turn"
         c.itemconfigure(self.summary, text=summary, fill=AMBER if self.guesses or count else TEXT)
         c.delete("centers")
         if self.guesses:
             hint = "Guesses can change. They never count as turns."
-        elif not current:
+        elif not current or held:
             hint = "Show two centers to compare the layouts in your current grip."
+        elif layer or info["tentative"]:
+            hint = "The right cube is an estimate. Hold still briefly to check the colors."
         elif not view.centers():
             hint = "Both cubes use the same angle. Compare their colors with yours."
         else:

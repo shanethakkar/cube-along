@@ -7,7 +7,9 @@ from pathlib import Path
 import numpy as np
 
 from cubealong.estimation import StateTracker, sticker_map
+from cubealong.live import AdaptiveCrop
 from cubealong.motion import Flow
+from cubealong.preview import PreviewTracker
 from cubealong.scan import TOP, face_points
 from cubealong.recovery import Recovery, evidence
 from cubealong.teacher import BURSTS, DEV, FRESH, TEST
@@ -82,9 +84,31 @@ def assess(times, layouts, updates, events, states, observations=None):
     return counts
 
 
-def compare(root, grids, keys, model, activity, device, batch=False):
+def previews(times, rows, start, motion, prob):
+    """Score the displayed endpoints separately from the full search and accepted changes."""
+    crop = AdaptiveCrop()
+    tracker = PreviewTracker(start)
+    last = {"supported": start, "preview": start}
+    outputs = {k: ([], []) for k in last}
+    for i, (ms, row, activity, scores) in enumerate(zip(times, rows, motion, prob, strict=True)):
+        faces = measured_faces(row)
+        if crop.update_size(faces) != 384:
+            raise ValueError("Cached model inputs differ from the live crop. Replay the source video.")
+        tracker.observe(ms, faces, activity, scores)
+        for key, layout in (("supported", tracker.search.anchor), ("preview", tracker.preview.state)):
+            states, updates = outputs[key]
+            states.append(layout)
+            if not np.array_equal(last[key], layout):
+                updates.append((i, layout, False))
+                last[key] = layout
+    return {k: (np.stack(v), updates) for k, (v, updates) in outputs.items()}
+
+
+def compare(root, grids, keys, model, activity, device, batch=False, preview=False):
     modes = (("identity", "wide", "partial", "rapid", "combined") if batch else
              ("baseline", "timing", "direction", "identity"))
+    if preview:
+        modes = ("supported", "preview")
     totals = {mode: Counter() for mode in modes}
     for key, digest, prob, motion, _ in predictions(root, keys, model, activity, device):
         header, rows = load_grids(grids/(key+".jsonl"))
@@ -94,10 +118,16 @@ def compare(root, grids, keys, model, activity, device, batch=False):
                     not np.allclose(times, data["times"])):
                 raise ValueError("Mismatched measurements")
             start = data["states"][0]
-        observations = [evidence(measured_faces(r)) for r in rows]
+        if preview:
+            displays = previews(times, rows, start, motion, prob)
+            observations = None
+        else:
+            observations = [evidence(measured_faces(r)) for r in rows]
         direction = np.tile(prob.reshape(-1, 6, 2).mean(1), (1, 6))
         for mode in modes:
-            if mode == "baseline":
+            if preview:
+                layouts, updates = displays[mode]
+            elif mode == "baseline":
                 layouts, updates = baseline(times, rows, start)
             else:
                 scores = {"timing": np.full_like(prob, 1/12), "direction": direction}.get(mode, prob)
@@ -120,8 +150,10 @@ if __name__ == "__main__":
     parser.add_argument("model", type=Path)
     parser.add_argument("activity", type=Path)
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cuda")
-    parser.add_argument("--batch", action="store_true", help="Compare partial and rapid modes separately and together")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--preview", action="store_true", help="Compare accepted and previewed layouts")
+    group.add_argument("--batch", action="store_true", help="Compare partial and rapid modes separately and together")
     parser.add_argument("--split", choices=("dev", "test", "fresh", "bursts"), default="dev")
     args = parser.parse_args()
     keys = dict(dev=DEV, test=TEST, fresh=FRESH, bursts=BURSTS)[args.split]
-    compare(args.root, args.grids, keys, args.model, args.activity, args.device, args.batch)
+    compare(args.root, args.grids, keys, args.model, args.activity, args.device, args.batch, args.preview)

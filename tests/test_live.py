@@ -115,6 +115,13 @@ class ComparisonTests(unittest.TestCase):
         log = win.recording.write.call_args.args[2]["comparison"]
         self.assertEqual(json.loads(json.dumps(log))["changes"], 1)
         self.assertGreater(log["differences"], 0)
+        display = log["display"]
+        self.assertFalse(display["guesses"] or display["camera"] or display["held"])
+        self.assertEqual(len(display["original"]), 54)
+        self.assertEqual(len(display["experimental"]), 54)
+        self.assertEqual(display["differences"], log["differences"])
+        self.assertEqual(np.shape(display["rotation"]), (3, 3))
+        self.assertFalse(log["tentative"])
         self.assertFalse(win.probe.moves)
         np.testing.assert_array_equal(live.search.anchor, initial_state(["U"]))
         self.assertTrue(all(win.panel.photos))
@@ -124,6 +131,8 @@ class ComparisonTests(unittest.TestCase):
         root.after_cancel(win.timer)
         win.tick()
         self.assertIn("Guesses", win.panel.canvas.itemcget(win.panel.summary, "text"))
+        display = win.recording.write.call_args.args[2]["comparison"]["display"]
+        self.assertTrue(display["guesses"] and display["camera"])
         win.recording = None
         win.stop()
         self.assertIsNone(win.comparison)

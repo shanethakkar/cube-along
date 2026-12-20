@@ -10,7 +10,7 @@ import numpy as np
 
 from check_continuous import replay
 from check_tracking import align, video
-from cubealong.live import history_indices as indices
+from cubealong.live import LiveModels, LiveRecovery, history_indices as indices
 from cubealong.recovery import evidence
 from cubealong.teacher import thumbnail
 from cubealong.tracking import initial_state, measured_faces
@@ -36,6 +36,26 @@ def samples(folder):
     return np.asarray(times), np.stack(images), observations
 
 
+def live(folder, model, activity, device):
+    """Feed the streaming path the recorded crop and measurements, ignoring prompts."""
+    tracker = LiveRecovery(LiveModels(model, activity, device))
+    capture = cv2.VideoCapture(str(folder/"camera.mp4"))
+    counts = Counter()
+    try:
+        with (folder/"frames.jsonl").open() as stream:
+            for row, image in align(map(json.loads, stream), video(capture)):
+                ms = row["ms"]
+                before = tracker.preview.changes
+                info = tracker.step(ms, image, measured_faces(row))
+                counts[info["status"]] += 1
+                if tracker.preview.changes != before:
+                    print(f"{ms/1000:8.3f} s", info["reason"],
+                          "tentative" if info["tentative"] else "matches anchor")
+    finally:
+        capture.release()
+    print("Views", dict(counts), "Display changes", tracker.preview.changes, "Supported updates", tracker.changes)
+
+
 def check(folder, model, activity, device):
     times, frames, observations = samples(folder)
     net, gate, _, _ = load_pair(model, activity, device)
@@ -56,4 +76,7 @@ if __name__ == "__main__":
     parser.add_argument("model", type=Path)
     parser.add_argument("activity", type=Path)
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cuda")
-    check(**vars(parser.parse_args()))
+    parser.add_argument("--live", action="store_true", help="Replay the current comparison preview")
+    args = parser.parse_args()
+    run = live if args.live else check
+    run(args.folder, args.model, args.activity, args.device)

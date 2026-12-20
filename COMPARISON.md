@@ -659,3 +659,20 @@ Partial views supplied most of the gain. The combination led on rapid checkpoint
 The combined search emitted no changes on three recordings. On the seven earlier clips, 88 of 89 proposals matched at the timestamp and all 89 matched within the tolerance. On the three new clips those counts were 37 and 40 out of 41. We retained the mismatch in the score. At 21.958 s on `e0ee`, the proposed layout matched the state after move 64. The reference assigned moves 64 and 65 the same timestamp of 22.142 s. Visual inspection showed separate turns, with an intermediate pose visible between them. That makes the timing reference uncertain.
 
 The partial-only search produced more supported changes and was slightly stronger overall (483/613 versus 481/613). The [optional webcam comparison](README.md#compare-two-trackers-live) uses the combination by default to test rapid turns. Use `--partial-only` to try the other variant. The original tracker still supplies all move labels. These recordings cannot establish live performance or transfer to another camera setup.
+
+## Live preview
+
+The [webcam comparison](README.md#compare-two-trackers-live) keeps the original tracker on the left and tests a faster preview on the right. We compared two ways to select the right cube's layout from the same search. The stricter check above still takes priority when it accepts a change. Between updates, the preview can show a tentative layout.
+
+The same legal layout must lead for at least 65 ms with a score advantage of at least four. This threshold is specific to the search. The current reading must fit the leader. We check up to eight frames from the last 180 ms for two readings where a possible orientation fits the leader and every possible orientation conflicts with the displayed layout. Red versus orange alone cannot establish that conflict. With a unique grip, several weak color readings at an undecided sticker can supplement one clear reading. Projected grids contribute no color evidence. An ambiguous sequence can rule out the previous display while leaving multiple possible replacements.
+
+[Replay these ten recordings](README.md#partial-views-and-rapid-turns) with `--preview`. The first two columns score the last selected layout, including when held, using the same 200 ms checkpoints as above. The last two score the new layout each time the selection changes. All four comparisons require all 54 stickers to match.
+
+| Experimental display | All checkpoints | Rapid subset | Exact at change | Within ±80 ms of change |
+| --- | ---: | ---: | ---: | ---: |
+| Stricter updates only | 50/613 | 8/214 | 125/130 | 129/130 |
+| Allow tentative previews | 163/613 | 65/214 | 356/366 | 362/366 |
+
+The preview caught up more often, but still missed 450 checkpoints. Four changes missed the timing window. High agreement at the moment of an update can coexist with long periods showing an outdated layout. The internal leader changes much more freely than either display. A preview never writes a turn to history.
+
+The input crop for the motion and turn networks follows the median of the last 15 measured face spans, scaled by 2.6 and limited to 160–384 pixels. On these videos it stayed at 384 pixels, so the comparison isolates the layout rule. We used the same ten previously reviewed clips with cached measurements and model inputs. These results cannot establish performance on a new camera, the correctness of the 3D angle or the accuracy of mid-turn animation.

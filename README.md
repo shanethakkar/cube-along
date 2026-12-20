@@ -72,6 +72,7 @@ This opt-in check needs the face detector, Tk and both local checkpoints. Use th
 
 ```bash
 "$py" -m unittest discover -s tests -p 'test_live.py'
+"$py" -m unittest discover -s tests -p 'test_preview.py'
 "$py" -m cubealong.probe --compare "$study/turns.pt" "$study/h8.pt"
 ```
 
@@ -80,11 +81,12 @@ For GPU inference, use an environment containing CUDA-enabled PyTorch and the pa
 Both trackers receive the same starting layout, camera frames, timestamps and calibrated grids. Follow the four prompts and use **Next step** even if a turn was missed. Neither tracker receives the requested move. Pause after the last pair of turns and compare the stickers with the physical cube before clicking **Finish and stop camera**.
 
 - **Original** shows the existing state estimator. Only this tracker writes to the turn history.
-- **Experimental** ranks legal layouts using recent camera motion and partial sticker patterns. Repeated measurements can support a provisional update or revise one. A single ambiguous view cannot confirm a layout. Add `--partial-only` to disable the extra searches during rapid turns.
-- Both cubes show the resulting layouts from the same angle. **Camera view** makes it easier to check visible stickers against the preview. When the grip is lost, both hold the last angle. Show two centers to resume.
+- **Experimental** ranks legal layouts using recent camera motion and partial sticker patterns. **Tentative layout** means repeated camera evidence favors a different layout while the stricter check is still pending. A held preview dims when it loses visual support. The change counter includes revisions and returns to earlier layouts. Add `--partial-only` to disable the extra searches during rapid turns.
+- **Layer in motion** and **Slice in motion** show an estimated angle on the right cube only. A twist can reverse or disappear. The preview can also jump straight to a new layout if the motion was hidden. None of these estimates advances a lesson.
+- Both cubes use the same angle. **Camera view** makes it easier to check visible stickers against the video. A partial grip can follow a brief obstruction. When the grip is lost, both hold the last angle. Show two centers to resume.
 - **Show guesses** reveals each tracker's current best estimate. The difference count compares all 54 stickers, including hidden ones. Matching layouts can both be wrong. **Visible colors fit** applies only to stickers the camera could read.
 
-Recording stays off unless you click **Record** after calibration. The [silent local recording](#optional-local-recording) includes a separate `comparison` entry in the frame log with experimental status, provisional updates, revisions and the number of differences between the two supported layouts. Switching the display to guesses leaves this log unchanged.
+Recording stays off unless you click **Record** after calibration. The [silent local recording](#optional-local-recording) includes a `comparison` entry in the frame log with experimental status, grip alternatives, preview age and reason, motion estimate, supported updates and revisions. Once a grip is available, `comparison.display` records the view controls, shared rotation and both displayed layouts as center letters in `cubealong.pose.POINTS` order. Its difference count follows the screen. The separate `comparison.differences` always compares the original tracker with the stricter experimental layout, even when guesses are visible.
 
 ### Experimental tracking across frames
 
@@ -376,10 +378,19 @@ done
 
 The four split names select the development cases, the earlier four and three evaluation recordings, and the three newest recordings respectively. The five output rows compare the previous search (`identity`), increased capacity alone (`wide`), each individual change and the combination. The video shows the current guess even while the grip is lost. The sensor comparison and previous tracker difference count are added after prediction.
 
-For a local recording that starts solved and includes measured faces in `frames.jsonl`, set `recording` to its folder and run the following command. The replay uses the saved camera images and grids. It ignores the requested steps, saved decisions and move history. It aligns older videos by timestamp and newer synchronized files by index. It reports provisional changes only. Without a separate reference these counts cannot measure accuracy.
+To compare the [two experimental display rules](COMPARISON.md#live-preview) on the ten public evaluation videos, use the same prepared data. The replay checks that the adaptive crop size matches the cached inputs.
+
+```bash
+for split in test fresh bursts; do
+  "$py" tests/check_continuous.py "$study/data" "$study/grids" "$study/turns.pt" "$study/h8.pt" --preview --split "$split"
+done
+```
+
+For a local recording that starts solved and includes measured faces in `frames.jsonl`, set `recording` to its folder. The first command uses the older fixed crop. The second runs the streaming comparison with the adaptive crop. Both use saved images and grids and ignore prompts, saved decisions and move history. They align older videos by timestamp and newer synchronized files by index. Compression and missing pre-recording history can change predictions. Without a separate reference these counts cannot measure accuracy.
 
 ```bash
 "$py" tests/check_webcam_recovery.py "$recording" "$study/turns.pt" "$study/h8.pt"
+"$py" tests/check_webcam_recovery.py "$recording" "$study/turns.pt" "$study/h8.pt" --live
 ```
 
 ## Reconstruct a solve from a recording

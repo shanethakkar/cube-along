@@ -26,12 +26,15 @@ def faces(state):
     return [Face(.95, xy, labels[f]) for f, xy in project(32, 23, 614.4)]
 
 
-def frame(state, move, angle, yaw=32, tilt=23):
+def frame(state, move, angle, yaw=32, tilt=23, *, wide=False):
     """Project the sticker corners independently of the app's 3D renderer."""
     image = np.zeros((768, 432, 3), np.uint8)
     right, up, eye = np.array(view(yaw, tilt))
     patches = []
     turns, rotate = rotation(move, angle/90)
+    if wide:
+        def turns(point):
+            return np.dot(point, NORMALS[move[0]]) >= 0
     for p, color in state.items():
         normal = NORMALS[SOLVED[p]]
         if eye @ (rotate(normal) if turns(p) else normal) <= 1.5/14:
