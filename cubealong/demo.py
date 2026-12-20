@@ -12,21 +12,21 @@ VIEWS = {"front": (0, 0), "high": (0, 28), "left": (-30, 28), "right": (30, 28)}
 BACKGROUND = bytes((26, 29, 38)) * WIDTH * HEIGHT
 
 
-def polygon(image, corners, color):
+def polygon(image, corners, color, scale=1):
     """Fill a projected convex sticker by horizontal scanlines."""
     edges = list(zip(corners, corners[1:] + corners[:1]))
     low, high = min(y for x, y in corners), max(y for x, y in corners)
-    for row in range(max(0, int(low)), min(HEIGHT, int(high) + 1)):
+    for row in range(max(0, int(low)), min(HEIGHT*scale, int(high) + 1)):
         y = row + 0.5
         xs = [x1 + (x2 - x1) * (y - y1) / (y2 - y1)
               for (x1, y1), (x2, y2) in edges if min(y1, y2) <= y < max(y1, y2)]
         if len(xs) == 2:
-            left, right = max(0, round(min(xs))), min(WIDTH, round(max(xs)))
-            start = (row * WIDTH + left) * 3
+            left, right = max(0, round(min(xs))), min(WIDTH*scale, round(max(xs)))
+            start = (row * WIDTH*scale + left) * 3
             image[start:start + 3 * (right-left)] = bytes(color) * (right-left)
 
 
-def render(state, angles, move=None, fraction=0):
+def render(state, angles, move=None, fraction=0, *, scale=1, background=(26, 29, 38)):
     right, up, eye = view(*angles)
     if move:
         applies, rotate = rotation(move, fraction)
@@ -44,12 +44,13 @@ def render(state, angles, move=None, fraction=0):
             point[b] += dy * 0.463
             if turns:
                 point = rotate(point)
-            corners.append((WIDTH/2 + 43*dot(right, point), HEIGHT/2 - 43*dot(up, point)))
+            corners.append((scale * (WIDTH/2 + 43*dot(right, point)),
+                            scale * (HEIGHT/2 - 43*dot(up, point))))
         depth = dot(eye, rotate(p) if turns else p)
         patches.append((depth, corners, COLORS[color]))
-    image = bytearray(BACKGROUND)
+    image = bytearray(background) * (WIDTH*HEIGHT*scale**2)
     for _, corners, rgb in sorted(patches):
-        polygon(image, corners, rgb)
+        polygon(image, corners, rgb, scale)
     return bytes(image)
 
 

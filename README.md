@@ -2,9 +2,43 @@
 
 CubeAlong aims to help a beginner solve an ordinary 3×3 cube with a phone or webcam. The goal is a free tool with a 3D view aligned to the player, a guided solve mode and a learning mode that gradually reduces hints.
 
-This first experiment replays video offline. It includes a synthetic cube, four camera placements, a simple tracker for calibrated shots and a way to measure missed turns and false advances. Live capture, automatic cube location and lessons are still ahead.
+Two offline experiments are available. The video review finds colored regions in real phone footage. The synthetic replay checks turn recognition in controlled views. Live camera use and lessons are still ahead.
 
-## Run the experiment
+## Watch the real-video experiment
+
+The optional vision tools locate clusters of cube colors without a preset box. The review MP4 shows the original recording, a map of visible colors and an independent reconstruction from the smart cube's Bluetooth log. The right panel keeps white up and green toward the viewer. It does not estimate the player's grip or infer moves from pixels.
+
+Use Python 3.14 and FFmpeg with libx264 for the following tested setup. The sample script downloads about 121 MB to `local-data/` and verifies the files against pinned checksums. It reuses existing matching files.
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements-vision.txt
+bash scripts/fetch-samples.sh
+clip=local-data/cubed-v1/captures/bef12b32179b4409bbb45a032f2fec7a
+.venv/bin/python -m cubealong.review "$clip/video.mp4" local-data/review.mp4 \
+    --cubed-reference "$clip/clip_ble_ground_truth.json"
+haruna local-data/review.mp4
+```
+
+A new MP4 name is required for each export. A JSON file beside it stores frame numbers, bounding boxes and pixel counts. To process your own constant-frame-rate video without sensor labels, run `.venv/bin/python -m cubealong.review recordings/clip.mp4 local-data/my-review.mp4`. This exporter samples frames at regular intervals using the nominal rate and omits audio. The separate replay experiment below preserves variable timestamps.
+
+### How to read the results
+
+- Corner brackets mark a candidate region. Saturated colors anchor it. White is accepted only near that region. Dark gaps in the map are unclassified pixels. The percentages describe the area of classified pixels, not counts of stickers.
+- The sample recording produced a candidate in **1,444 of 1,451** sampled frames. Detection frequency alone cannot tell us whether the region was correct.
+- The reference uses the recorded scramble and 91 quarter turns. The log's frame estimates mark onset. The animation interpolates between states for readability. The exporter checks that the recording matches the log and that the sequence ends solved.
+- On a separate recording, six manually marked frames gave **0.905 mean intersection over union** for the candidate boxes. Of 30 marked sticker pixels, 28 had the expected color. All six marked hand pixels were unclassified. A thin green patch was missed and orange was classified as red. These small checks involve one person and cube. Similar colors in the background, narrow faces and changing light can fool the detector.
+
+Run the automated suite and the optional real-video spot check from the repository root.
+
+```bash
+.venv/bin/python -m unittest discover -s tests -v
+PYTHONPATH=. .venv/bin/python tests/check_recording.py
+```
+
+The [Cubed Data V1 recordings and logs](https://huggingface.co/datasets/cubed-core/cubed-data-v1) are © 2026 [Manas](https://github.com/KingBobJoeIV). The resized, annotated sample review and manual sample annotations are available under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). Raw footage and generated outputs stay out of Git.
+
+## Run the synthetic experiment
 
 Use Python 3.11+ and FFmpeg 8 with the FFV1 codec. Tested on Fedora 44 with Python 3.14 and FFmpeg 8.1. No Python packages, GPU, webcam or network connection are required. From the repository root, run
 
@@ -68,4 +102,4 @@ To evaluate a calibrated clip, put the video and a manifest like this in `record
 - Each predicted turn can match one identical move in order, from completion through 500 ms later. Unmatched predictions and labels count as extra and missed. The JSON report includes precision, recall and median confirmation delay in video time. Undefined rates are null. Pauses and recoveries are tracker events, scored separately from turns.
 - The baseline samples sticker centers against a fixed palette and compares stable observations with the current cube, 18 possible outer turns and three whole-cube rotations around the vertical axis. It assumes at most one transition between stable observations. More complex motion may lead to a missed or incorrect decision. A 200 ms stability interval explains the demo's 200 ms delay. This is not a wall-clock latency measurement.
 
-Keep footage and labels in `recordings/` and reports in `local-data/`. Both are ignored by Git. Avoid including personal paths in shared reports. The next experiment is to compare matched recordings across angles before testing live capture.
+Keep footage and labels in `recordings/` and reports in `local-data/`. Both are ignored by Git. Avoid including personal paths in shared reports. The next step is to fit sticker grids to the observed colors and test how they hold up through turns and regrips.
