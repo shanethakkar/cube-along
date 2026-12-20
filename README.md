@@ -303,6 +303,38 @@ done
 
 The training commands use [Cubed Data V1](https://huggingface.co/datasets/cubed-core/cubed-data-v1), © 2026 [Manas](https://github.com/KingBobJoeIV). The resized public crops, derived annotations and aligned sequences are adaptations under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). Keep the attribution, source, license and a description of changes with shared adaptations. The training scripts and reports do not publish any recordings or weights.
 
+### Independent corners and continuous recovery
+
+These [offline experiments](COMPARISON.md#continuous-layout-recovery) use the training setup, shell variables and original grids from the previous section. They leave the webcam app unchanged. Set `model` to the same starting checkpoint for both geometry runs. The reported comparison started from the mixed local checkpoint. A synthetic checkpoint works for a public-only run. Use a fresh `study` directory for a repeat experiment.
+
+```bash
+bash scripts/fetch-samples.sh --recovery
+fresh="ae22 c228 c5cc"
+for id in $fresh; do
+  clip=$(echo local-data/cubed-v1/captures/"$id"*)
+  .venv/bin/python tests/check_camera_replay.py "$study/cache/$id" "$study/grids/$id.jsonl" --clip "$clip" --estimate
+done
+.venv/bin/python -m cubealong.teacher "$study/grids" "$study/data" $fresh
+.venv/bin/python -m cubealong.corner_marks "$study/marks"
+common=(--initial "$model" --steps 1200 --lr .0005 --seed 600001 --workers 5)
+"$py" -m cubealong.train "$study/control" "${common[@]}"
+"$py" -m cubealong.train "$study/rigid" "${common[@]}" --annotations "$study/marks/train.json"
+"$py" tests/check_public.py "$study/control/1200.pt" "$study/rigid/1200.pt" --cuda
+for variant in control rigid; do
+  "$py" tests/check_perception.py "$study/$variant/1200.pt" --cuda
+done
+"$py" -m cubealong.turns "$study/data" "$study/turns.pt"
+for split in dev test fresh; do
+  "$py" -m cubealong.turns "$study/data" "$study/turns.pt" --score "$split" --activity "$study/h8.pt"
+  "$py" tests/check_continuous.py "$study/data" "$study/grids" "$study/turns.pt" "$study/h8.pt" --split "$split"
+done
+# Optional silent review with FFmpeg and libx264
+"$py" tests/review_continuous.py "$study/data" "$study/grids" "$study/turns.pt" "$study/h8.pt" c5cc "$study/c5cc.mp4"
+"$py" -m unittest discover -s tests
+```
+
+The corner builder fits shared vertices to one rigid cube and exports approximate 3D pose and face outlines. All sticker colors in this manifest are unknown. The turn classifier uses ten consecutive camera crops. The score command reports the training-frequency baseline, predictions with supplied timing and proposals with camera timing. The continuous replay gives each tracker the initial layout once. It compares the existing preview with three ways to rank possible turns. The scorer and optional side-by-side video use subsequent reference layouts after prediction. The review shows two fixed viewpoints so you can compare all 54 stickers independently of grip. None of these experiments changes the lesson or names a move for the user.
+
 ## Reconstruct a solve from a recording
 
 Use the setup above, Python 3.14 and FFmpeg with libx264. Provide a starting scramble or six oriented face grids using the standard sticker color scheme. It estimates the cube's orientation relative to the **camera**. Player-view calibration is future work. The live scan stays in memory for that camera session.

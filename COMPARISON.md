@@ -572,3 +572,54 @@ We manually marked 60 visible stickers, 12 hand points and seven approximately i
 | Extra training with public, local and synthetic examples | 59/60 | 33/60 | 3/7 |
 
 The combined network called one hand point a sticker. The control rejected all 12. The public crops helped a little on this small sample. The existing detector still located more of the marked faces.
+
+## Continuous layout recovery
+
+[Run the experiments](README.md#independent-corners-and-continuous-recovery). We kept the 12 training, three development and four test recordings from the previous experiment and added three evaluation recordings, `ae22`, `c228` and `c5cc`. All come from the same public collection. Recording-level separation tests transfer to another session with a familiar solver and camera setup. The results say little about a new player or webcam.
+
+### Independent corner targets
+
+We selected relatively quiet frames using the training logs, marked six or seven shared vertices by eye and inspected the fitted outlines. We kept 60 faces across 21 frames from all 12 training videos. We fit a rigid cube using several candidate focal lengths and required all marked faces to fit within 6.5 pixels RMS. Partly hidden corners are estimates. The fitted depth is in sticker widths and depends on the assumed camera intrinsics.
+
+Starting from the same synthetic and local checkpoint, we ran 1,200 additional steps with the same seed. The control used synthetic images throughout. The other run replaced one third with augmented public geometry examples. Neither run used detector proposals as public corner targets.
+
+| Check | Control | Independent corners |
+| --- | ---: | ---: |
+| Manually marked public outlines matched | 3/7 | 4/7 |
+| Public stickers read using predicted corners | 29/60 | 31/60 |
+| Stickers read on two local recordings | 40/72 | 41/72 |
+| Synthetic faces matched | 489/866 | 477/866 |
+
+The existing detector matched 6/7 public outlines. We kept its measurements for all the turn and layout tests below. The geometry experiment remains separate.
+
+### Layer and direction
+
+We trained on the most recent logged quarter turn within 133 ms of each positive sample. A ten-frame network receives the current 64 × 64 image and nine frame differences. It scores 12 quarter turns with additional losses for the face and direction. For the supplied-time diagnostic we score one sample after the first frame at or after each aligned event, clamped to the end. For camera timing we trigger after two positive activity samples, then wait for the activity to drop before rearming. We match triggers to logged events in order, once each, within 133.34 ms, independently of the predicted turn.
+
+| Measurement | Four test videos | Three fresh videos |
+| --- | ---: | ---: |
+| Most common training turn, supplied timing | 95/413 | 53/311 |
+| Correct layer, supplied timing | 220/413 | 158/311 |
+| Correct direction, supplied timing | 364/413 | 278/311 |
+| Exact turn, supplied timing | 203/413 | 149/311 |
+| Camera triggers matched in time | 316/350 | 238/259 |
+| Exact camera proposals among all logged turns in range | 166/413 | 117/311 |
+
+Direction transfers more reliably than layer identity. A 180° turn may produce two rapid sensor events and a single camera trigger. The search still considers all six half turns.
+
+### Uninterrupted replays
+
+The experimental search keeps up to 512 distinct legal layouts. A burst of activity opens alternatives including no change. Repeated sticker conflicts can also trigger a search. A single face can rank candidates across plausible orientations. A provisional update needs at least three compatible direct readings with a unique grip, at least 13 repeated stickers and three repeated changes. Up to three expansions, the search checks rivals exhaustively from the last supported layout. Longer gaps require at least 17 repeated stickers and a cost margin within the retained set. This can still miss the true layout. Alternate candidates survive an update, so a later clear view can revise it. A controlled test demonstrates a revision at 30 fps. No revision of an already emitted update occurred on these videos.
+
+We checked all 54 stickers at the first sample at least 200 ms after a turn when the next turn was at least 80 ms beyond that sample. This excludes crowded boundaries. The existing preview counts as unavailable after a rescan, affecting 102 of 247 test and 87 of 199 fresh checkpoints. The experimental search continues guessing even when uncertain. These are **internal estimates**. Displaying every guess would show many wrong layouts.
+
+| Ranking evidence | Development | Test | Fresh |
+| --- | ---: | ---: | ---: |
+| Existing tracker preview | 1/149 | 8/247 | 9/199 |
+| Activity and stickers | 93/149 | 57/247 | 118/199 |
+| Also use predicted direction | 91/149 | 103/247 | 62/199 |
+| Also use full turn scores in place of direction alone | 86/149 | 117/247 | 119/199 |
+
+For the full turn scores, 46 times across the seven evaluation clips an incorrect checkpoint was followed by a correct one. The gain was uneven. On the fresh clips the same search scored 0/35, 94/120 and 25/44. In the first clip, the correct first turn was still among the candidates at 200 ms, but the leader caught up only after a clearer view around 480 ms. Several rapid turns followed.
+
+We scored emitted changes separately. The existing tracker made 35 changes across seven evaluation videos, all matching at their aligned timestamps. The full-score search proposed 61 provisional changes. Of those, 60 matched at the timestamp and all 61 matched within ±80 ms, allowing for camera and sensor clock uncertainty. Two clips accounted for 55 of the 61 proposals. A correct layout says nothing about which intermediate moves were seen. The webcam continues to use the existing tracker while we investigate the low coverage and test transfer to different setups.
