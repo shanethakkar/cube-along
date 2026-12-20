@@ -25,7 +25,10 @@ class Recording:
             self.encoder = subprocess.Popen([
                 "ffmpeg", "-nostdin", "-v", "error", "-n", "-use_wallclock_as_timestamps", "1",
                 "-f", "rawvideo", "-pixel_format", "bgr24", "-video_size", "432x768",
-                "-framerate", "1000", "-i", "pipe:0", "-an", "-fps_mode", "vfr",
+                "-framerate", "1000", "-i", "pipe:0", "-an",
+                # Keep a tick for every millisecond. An inferred encoder
+                # frame rate can merge distinct frames during a long capture.
+                "-enc_time_base", "1:1000", "-fps_mode", "passthrough",
                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-threads", "3",
                 "-bf", "0", "-pix_fmt", "yuv420p", str(self.video),
             ], stdin=subprocess.PIPE)
@@ -37,7 +40,7 @@ class Recording:
         if self.first is None:
             self.first = ms
         self.encoder.stdin.write(image.tobytes())
-        row = dict(frame=self.frames, ms=ms-self.first, phase=phase, view=sample["view"],
+        row = dict(frame=self.frames, sync="index", ms=ms-self.first, phase=phase, view=sample["view"],
                    decision=sample["decision"], estimates=moves)
         if "layout" in sample:
             row.update(layout=sample["layout"], grip=sample["grip"], history_gap=sample["history_gap"],
@@ -52,6 +55,8 @@ class Recording:
                             stickers=face.stickers, projected=face.projected)
                 if face.votes is not None:
                     grid["votes"] = face.votes.tolist()
+                if face.visibility is not None:
+                    grid["visibility"] = face.visibility.tolist()
                 row["faces"].append(grid)
         print(json.dumps(row), file=self.log)
         self.frames += 1

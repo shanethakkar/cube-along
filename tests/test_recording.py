@@ -39,6 +39,7 @@ class RecordingTests(unittest.TestCase):
                 self.assertEqual([r["ms"] for r in rows], [0, 50, 130])
                 self.assertEqual([r["estimates"] for r in rows], [[], [], ["R"]])
                 self.assertEqual(rows[-1]["phase"], 3)
+                self.assertTrue(all(row["sync"] == "index" for row in rows))
                 self.assertNotIn("faces", rows[-1])
 
     @unittest.skipUnless(shutil.which("ffmpeg") and all(importlib.util.find_spec(m)
@@ -49,6 +50,7 @@ class RecordingTests(unittest.TestCase):
         from cubealong.calibration import ORDER
         from cubealong.geometry import SOLVED, moved
         from cubealong.motion import Flow
+        from cubealong.tracking import measured_faces
         from test_intelligence import faces
 
         image = np.zeros((768, 432, 3), np.uint8)
@@ -58,6 +60,7 @@ class RecordingTests(unittest.TestCase):
                 grids = faces(SOLVED if i < 6 else moved(SOLVED, "U"))
                 for grid in grids:
                     grid.votes = np.eye(6)[[ORDER.index(c) for c in grid.stickers]]
+                    grid.visibility = np.linspace(.5, 1, 9)
                 recorder.write(image, 500+i*40, dict(view="Test", decision="uncertain"),
                                ["L"], 4, faces=grids, flow=Flow(False))
             path = recorder.close().parent/"frames.jsonl"
@@ -65,6 +68,7 @@ class RecordingTests(unittest.TestCase):
             row = json.loads(lines[0])
             self.assertFalse(row["flow"]["moving"])
             self.assertEqual(len(row["faces"][0]["votes"]), 9)
+            np.testing.assert_array_equal(measured_faces(row)[0].visibility, np.linspace(.5, 1, 9))
             self.assertEqual(list(replay(lines)), [(360, ["U"])])
             with self.assertRaisesRegex(ValueError, "lacks live measurements"):
                 list(replay(['{"estimates": []}']))

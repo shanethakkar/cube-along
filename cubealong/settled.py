@@ -43,11 +43,21 @@ def reliability(pose):
             continue
         top = np.sort(face.votes, axis=1)[:, -2:]
         weights[slots] = top[:, 1] - top[:, 0]
+        if face.visibility is not None:
+            weights[slots] *= .65 + .35*face.visibility
         edges = face.corners - np.roll(face.corners, 1, axis=0)
         area = cv2.contourArea(face.corners)
         if area < .24*np.max(np.sum(edges**2, axis=1)):
             weights[slots] *= .5
     return weights
+
+
+def center_fits(pose):
+    """All proper cube rotations matching the observed fixed centers."""
+    if not np.any(pose.colors[CENTER]):
+        return np.array([], dtype=int)
+    centers = pose.colors[CANONICAL[:, CENTER]]
+    return np.flatnonzero(np.all((centers == 0) | (centers == np.arange(1, 7)), axis=1))
 
 
 def observation(faces):
@@ -64,9 +74,7 @@ def observation(faces):
         sample["visible"] = int(np.count_nonzero(pose.colors))
         if len(pose.faces) < 2 or sample["visible"] < 10:
             sample["status"] = "uncertain"
-        if np.any(pose.colors[CENTER]):
-            centers = pose.colors[CANONICAL[:, CENTER]]
-            fits = np.flatnonzero(np.all((centers == 0) | (centers == np.arange(1, 7)), axis=1))
+        fits = center_fits(pose)
     return sample, pose, fits
 
 

@@ -31,7 +31,7 @@ After installing tracking dependencies and downloading the face model, run the p
 .venv/bin/python -m unittest discover -s tests -p 'test_webcam.py'
 ```
 
-Slowly rotate the whole **solved** cube in any order. Tilt it to show the top and bottom. Keep the layers fixed. Several faces can register together. A green outline means a face looks uniform. The swatches below the preview fill in after repeated readings. Click a swatch to retake that color. If a color stays blank, briefly give the camera a clearer view of that face away from glare.
+Slowly rotate the whole **solved** cube in any order. Tilt it to show the top and bottom. Keep the layers fixed. Several faces can register together. A green outline means a face looks uniform. The swatches below the preview fill in after repeated readings. While you rotate, the scan can keep up to four additional steady samples per color to account for lighting. It discards examples that could belong to another center and freezes the palette before tracking. Click a swatch to retake that color and clear its samples. If a color stays blank, briefly give the camera a clearer view of that face away from glare.
 
 Check all six swatches, then confirm the cube is solved to begin the turn check. This mode learns the colors and assumes a solved layout. It cannot verify a solve or read a scramble. Use **Start over with guided scan** for a scrambled cube or if colors are hard to distinguish. Switching modes clears the current scan. Both modes keep calibration in memory and leave recording off.
 
@@ -87,12 +87,17 @@ Use the experimental `--estimate` mode with the [existing vision setup](#perspec
 .venv/bin/python -m cubealong.probe --device 0 --scan --baseline --estimate
 .venv/bin/python -m unittest discover -s tests -p 'test_estimation.py'
 .venv/bin/python -m unittest discover -s tests -p 'test_refine.py'
+.venv/bin/python -m unittest discover -s tests -p 'test_continuity.py'
 .venv/bin/python -m unittest discover -s tests -p 'test_model_view.py'
 ```
 
 After the scan, let the camera see two centers. Try two quick turns, then pause. Keep your grip and tilt the whole cube to reveal a second side if asked. The preview reports grip and sticker layout separately.
 
 When center readings are missing, the estimator can fit several detected outlines to a single 3D cube and sample stickers again where the grids should meet. With just one readable face it can also project a neighboring grid. It checks for an edge at the far side, an adjacent center color and enough visible stickers. If several projections fit, it leaves the extra side out. **Amber outlines** mark estimated grids. Their colors come from the current frame. An estimated grid alone cannot establish a grip or confirm a turn. Glare, similar background colors and fingers can still produce incorrect readings.
+
+With a calibrated camera check, the estimator tracks the cube outline and sticker seams between detections. It can follow a recent two-center fit for up to 450 ms. It drops the fit sooner if the image motion disagrees or a frame gap exceeds 140 ms. A dashed amber edge shows a predicted boundary. A face with only a dashed outline supplies no sticker votes. The model holds its last angle if it cannot follow the grip.
+
+An amber cross means the reader has no usable color in a poorly visible patch. A thin amber ring marks a color with reduced weight. The reader checks for glare, shadows and warm patches that might be part of a hand. A clear red or orange sticker can look similar. When both grips fit, uncover the center and tilt to show another face. Fast turns and moving fingers can still interrupt tracking.
 
 - **Likely layout** shows an amber warning. The 3D model is previewing a possible configuration. The move log and stored layout stay unchanged. A better view may replace or withdraw the preview.
 - **Layout recovered** updates the stored stickers from repeated views with two or more centers. The history starts with **…** when turn details are missing. Subsequent turns apply to the recovered cube.
@@ -110,9 +115,14 @@ With `--temporal` or `--estimate`, clicking **Record** also saves grid corners, 
 
 ```bash
 PYTHONPATH=. .venv/bin/python tests/check_webcam_log.py recordings/check-EXAMPLE
+PYTHONPATH=. .venv/bin/python tests/check_tracking.py recordings/check-EXAMPLE
 ```
 
-This prints fixed-center estimates and times from a fresh tracker. Add `--estimate` to run state estimation and include likely and recovered layouts in U, R, F, D, L, B face order. The state estimator also logs grip, layout status and gaps in the move history during recording. It ignores lesson prompts and previously logged estimates. The replay starts without any tracking history from before recording began. Older videos lack these measurements.
+The first command prints fixed-center estimates and times from a fresh tracker. Add `--estimate` to run state estimation and include likely and recovered layouts in U, R, F, D, L, B face order. The state estimator also logs grip, layout status and gaps in the move history during recording. It ignores lesson prompts and previously logged estimates. The replay starts without any tracking history from before recording began. Older videos lack these measurements.
+
+The second command reports how often the estimator found a grip, updated the display or jumped more than 90 degrees between updates. Real regrips can also cause large jumps. It reuses logged measurements, including any sticker visibility estimates. Add `--rescreen` to check older measurements against video pixels for obstruction. This replay skips detection and 3D seam fitting. It cannot score move accuracy without independent labels.
+
+New recordings match each log row to a video frame by index. Use the log for camera timing because encoder startup can shift video timestamps. With older clips the checker uses the nearest video time within 100 ms, so missing frames can make an obstruction check approximate.
 
 For a four-step baseline, run the following command. After scanning, click **Next step** or press **Space** to advance through a natural grip, whole-cube rotation, individual turns and a pair of turns. Advance manually even if a turn is missed or the tracker loses the cube. The prompts do not influence recognition. On step four, click **Finish and stop camera**. Recording remains optional.
 

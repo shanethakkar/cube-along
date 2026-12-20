@@ -44,7 +44,7 @@ def features(bgr):
 
 
 class Palette:
-    def __init__(self, readings):
+    def __init__(self, readings, examples=None):
         self.white = np.float32(readings["U"][4])
         self.centers = features(np.array([readings[f][4] for f in ORDER]))
         for i, a in enumerate(self.centers):
@@ -52,9 +52,22 @@ class Palette:
                 if np.linalg.norm(a-b) < 12:
                     one, two = NAMES[ORDER[j]], NAMES[ORDER[i]]
                     raise ValueError(f"Centers too similar. Recheck {one} and {two}.")
+        # Only retain variations consistent with the six reviewed colors.
+        # Reject samples closer to a competing color or near the boundary.
+        self.variants = []
+        for i, face in enumerate(ORDER):
+            for color in (examples or {}).get(face, ()):
+                point = features(np.asarray(color))
+                d = np.linalg.norm(self.centers-point, axis=1)
+                if 5 < d[i] < 22 and d[i]+10 < np.delete(d, i).min():
+                    self.variants.append((i, point))
 
     def classify(self, bgr):
-        distances = np.linalg.norm(features(bgr)[..., None, :] - self.centers, axis=-1)
+        points = features(bgr)
+        distances = np.linalg.norm(points[..., None, :] - self.centers, axis=-1)
+        for i, variant in self.variants:
+            alt = np.linalg.norm(points-variant, axis=-1)
+            distances[..., i] = np.minimum(distances[..., i], alt+3)
         labels = distances.argmin(axis=-1)
         first, second = np.moveaxis(np.partition(distances, 1, axis=-1)[..., :2], -1, 0)
         uncertain = (bgr.max(axis=-1) < 60) | (first > 30) | (second-first < 5) | (first > .8*second)
@@ -280,6 +293,7 @@ class RotationScan:
     def __init__(self):
         self.readings = {}
         self.recent = {f: deque(maxlen=16) for f in ORDER}
+        self.examples = {f: [] for f in ORDER}
         self.palette = None
         self.error = ""
         self.last_visible = None
@@ -287,6 +301,7 @@ class RotationScan:
     def retake(self, face):
         del self.readings[face]
         self.recent[face].clear()
+        self.examples[face].clear()
         self.palette = None
         self.error = ""
         self.last_visible = None
@@ -302,7 +317,7 @@ class RotationScan:
             face, color = result
             self.last_visible = ms
             outlines.append(corners)
-            if face in self.readings:
+            if len(self.examples[face]) >= 4:
                 continue
             recent = self.recent[face]
             if recent and ms <= recent[-1][0]:
@@ -313,10 +328,14 @@ class RotationScan:
             matches = [(t, c) for t, c in recent
                        if ms-t <= 500 and np.max(abs(c-color)) < 30]
             if len(matches) >= 3 and ms-matches[0][0] >= 100:
-                self.readings[face] = np.median([c for _, c in matches], axis=0)
+                sample = np.median([c for _, c in matches], axis=0)
+                primary = self.readings.setdefault(face, sample)
+                if (np.max(abs(sample-primary)) >= 12 and
+                        all(np.max(abs(c-sample)) >= 12 for c in self.examples[face])):
+                    self.examples[face].append(sample)
         if len(self.readings) == len(ORDER):
             try:
-                self.palette = Palette({f: [c]*9 for f, c in self.readings.items()})
+                self.palette = Palette({f: [c]*9 for f, c in self.readings.items()}, self.examples)
             except ValueError as exc:
                 self.error = str(exc)
         return outlines

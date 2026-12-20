@@ -246,8 +246,11 @@ class TemporalTracker:
         sample.update(status="tracked", decision="ready", conflicts=0, pending=[], possible=[])
         return sample
 
+    def observe(self, ms, faces):
+        return observation(faces)
+
     def step(self, ms, faces, flow=None):
-        sample, pose, fits = observation(faces)
+        sample, pose, fits = self.observe(ms, faces)
         self.observation = pose, fits
         if self.last_seen is None or ms-self.last_seen > 250:
             self.window.clear()

@@ -178,7 +178,14 @@ class CubeView:
                         if pose.colors[slots[4]] and not f.projected}
             if self.partial:
                 recent = self.seen is not None and ms-self.seen <= 250
-                rotation = self._partial_roll(outlines) if recent else None
+                # When the detector drops out completely, the seam tracker
+                # can still measure tilt across two planes. Require both
+                # centers, a unique nearby grip and a recent display.
+                rigid = len(fits) == 1 and len(pose.faces) >= 2 and all(f.projected for f in pose.faces)
+                if rigid and recent:
+                    self.roll_target, self.outlines = rotation, {}
+                else:
+                    rotation = self._partial_roll(outlines) if recent else None
             elif self.rotation is not None and np.trace(rotation @ self.rotation.T) < 2.73:
                 # A change over 30 degrees needs a second nearby observation,
                 # including when a new face reappears after a gap.

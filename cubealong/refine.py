@@ -6,6 +6,7 @@ import numpy as np
 from .faces import Face, PRIMARY_AREA, read_face, read_grids
 from .geometry import NORMALS, dot
 from .pose import CORNERS, POINTS, camera_matrix, fit_pose
+from .visibility import screen
 
 POINT_ARRAY = np.array(POINTS)
 # The portrait preview is a center crop of the wider webcam view.
@@ -137,4 +138,7 @@ def cube_grids(ms, image, detections, palette, memory):
     original = read_grids(image, detections, palette=palette)
     refined = refine_grids(image, detections, palette, original)
     faces = memory.step(ms, image, refined, palette)
-    return extend_grid(image, faces, palette)
+    extended = extend_grid(image, faces, palette)
+    if any(f.projected and f.visibility is None for f in extended):
+        return [f for f in screen(image, extended) if not f.projected or f.stickers[4] != "?"]
+    return extended

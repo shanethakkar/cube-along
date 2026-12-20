@@ -53,6 +53,7 @@ class Pose:
     faces: list
     colors: np.ndarray
     cells: list
+    focal: float | None = None
 
 
 def camera_matrix(shape, focal=None):
@@ -97,6 +98,6 @@ def fit_pose(faces, shape, focal=None):
                     first, second = sorted(face.votes[4], reverse=True)[:2]
                     if first-second < .60:
                         colors[slots[4]] = 0
-            return Pose(rot, t.ravel(), float(rms), [f for f, _ in attached], colors, cells)
+            return Pose(rot, t.ravel(), float(rms), [f for f, _ in attached], colors, cells, camera[0, 0])
         attached.pop()
     return None

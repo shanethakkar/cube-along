@@ -9,6 +9,7 @@ from PIL import Image, ImageDraw
 
 from .bridge import GridMemory
 from .calibration import GUIDE, NAMES, ORDER, GuidedScan, RotationScan
+from .continuity import CubeMemory
 from .estimation import StateTracker, sticker_map
 from .faces import CENTERS, GridReader, project_grid
 from .geometry import COLORS, SOLVED, moved
@@ -50,13 +51,26 @@ def center_view(frame):
     return cv2.resize(frame[y:y+height, x:x+width], (432, 768), interpolation=cv2.INTER_AREA)
 
 
-def preview(image, faces, suspect=()):
+def preview(image, faces, suspect=(), guides=()):
     picture = Image.fromarray(cv2.cvtColor(image, cv2.COLOR_BGR2RGB))
     draw = ImageDraw.Draw(picture)
+    for grid in guides:
+        # Short dashes mark the predicted silhouette even when there
+        # isn't enough current color to place a sticker dot.
+        for a, b in zip(grid, [*grid[1:], grid[0]]):
+            for j in range(0, 16, 2):
+                draw.line([tuple(a + (b-a)*k/16) for k in (j, j+1)], fill=AMBER, width=2)
     for face in faces:
         corners = [tuple(p) for p in face.corners]
         draw.line(corners + corners[:1], fill=AMBER if face.projected else TEXT, width=2)
-        for (x, y), color in zip(face.project(CENTERS), face.stickers):
+        for i, (x, y) in enumerate(face.project(CENTERS)):
+            color = face.stickers[i]
+            if face.visibility is not None and face.visibility[i] < .4:
+                if color == "?":
+                    draw.line((x-5, y-5, x+5, y+5), fill=AMBER, width=3)
+                    draw.line((x-5, y+5, x+5, y-5), fill=AMBER, width=3)
+                    continue
+                draw.ellipse((x-9, y-9, x+9, y+9), outline=AMBER, width=2)
             draw.ellipse((x-7, y-7, x+7, y+7), fill=COLORS.get(color),
                          outline=BG if color in COLORS else TEXT, width=2)
     for x, y in suspect:
@@ -70,6 +84,8 @@ def visibility(sample, grids):
         return "No readable grid"
     if not sample["faces"]:
         return "Grid geometry unclear"
+    if sample.get("ambiguous_grip"):
+        return "Check red or orange center"
     if sample.get("weak_start"):
         return "Weak sticker reading"
     if sample["faces"] == 1:
@@ -91,6 +107,8 @@ def visibility(sample, grids):
 
 def guidance(sample):
     """Describe visible uncertainty without turning a guess into an event."""
+    if sample.get("ambiguous_grip"):
+        return "Uncover the center and tilt the cube to show another side."
     options = sample.get("possible", [])
     if sample.get("reveal"):
         anchor, face = sample["reveal"]
@@ -522,7 +540,7 @@ class Window:
         self.privacy.configure(text="RECORDING OFF  ·  Local only", bg="#26354B", fg=TEXT)
         self.reader.reset_lighting()
         self.probe = Probe(temporal=self.temporal, estimate=self.estimate)
-        self.memory = GridMemory() if self.temporal else None
+        self.memory = CubeMemory() if self.estimate else GridMemory() if self.temporal else None
         self.start = monotonic()
         self.capture = cv2.VideoCapture(self.device)
         if not self.capture.isOpened():
@@ -576,7 +594,8 @@ class Window:
                                          faces=faces if self.temporal else None, flow=self.probe.flow)
                 except OSError:
                     self.finish_recording(failed=True)
-            self.photo = ImageTk.PhotoImage(preview(image, faces, sample.get("suspect", ())))
+            guides = self.memory.guides if self.estimate else ()
+            self.photo = ImageTk.PhotoImage(preview(image, faces, sample.get("suspect", ()), guides))
             self.video.itemconfigure(self.item, image=self.photo)
             clear = self.probe.locked and sample["decision"] == "ready"
             if not self.baseline:

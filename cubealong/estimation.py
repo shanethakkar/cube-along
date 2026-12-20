@@ -5,8 +5,9 @@ from functools import lru_cache
 
 import numpy as np
 
-from .pose import POINTS, ROTATIONS, SLOTS
-from .settled import reveal_pair
+from .grips import GripCandidates
+from .pose import CENTER, POINTS, ROTATIONS, SLOTS
+from .settled import center_fits, reveal_pair
 from .temporal import TemporalTracker, color_scores
 from .tracking import CANONICAL, PERMUTATIONS
 from .vision import FACES
@@ -189,10 +190,22 @@ class StateTracker(TemporalTracker):
     def __init__(self, scan=None):
         super().__init__(scan)
         self.orientation = GripMemory()
+        self.grips = GripCandidates()
         self.search = LayoutSearch()
         self.estimate = self.state
         self.gap_index = None
         self.preview_ms = None
+
+    def observe(self, ms, faces):
+        sample, pose, fits = super().observe(ms, faces)
+        if self.grips.update(ms, faces, pose, fits, self.state):
+            # Keep all rolls of the remaining observed center. A competing
+            # grip can withhold a decision, never manufacture a new center.
+            warm = CENTER[np.isin(pose.colors[CENTER], (1, 2))]
+            pose.colors[warm] = 0
+            fits = center_fits(pose)
+            sample.update(visible=int(np.count_nonzero(pose.colors)), ambiguous_grip=True)
+        return sample, pose, fits
 
     def step(self, ms, faces, flow=None):
         before = self.state
