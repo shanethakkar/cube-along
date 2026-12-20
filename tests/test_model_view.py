@@ -16,6 +16,7 @@ from cubealong.model_view import (CAMERA, PLAYER, PRESENTATION, CubeView, descri
                                   nearest_grip, relative_face, render)
 from cubealong.pose import ROTATIONS
 from cubealong.probe import Probe
+from cubealong.settled import observation
 
 
 class ModelTests(unittest.TestCase):
@@ -78,9 +79,52 @@ class ModelTests(unittest.TestCase):
         for i in range(6, 25):
             probe.step(i*40, view[:1] if i < 12 else [])
         np.testing.assert_array_equal(previous, np.array(model.picture(1000)))
-        self.assertEqual(model.seen, 200)
+        self.assertEqual(model.seen, 440)
         self.assertEqual(model.state, scan)
         self.assertFalse(model.history)
+
+    def test_one_center_can_follow_a_small_roll_but_cannot_acquire_a_grip(self):
+        model = CubeView()
+        view = project(20, 20, focal=614.4)
+
+        def show(ms, roll, count):
+            r = cv2.Rodrigues(np.array([0., 0., roll]))[0][:2, :2]
+            center = np.array([216, 384])
+            faces = [Face(.95, np.float32((xy-center) @ r.T + center), f*9)
+                     for f, xy in view[:count]]
+            _, pose, fits = observation(faces)
+            model.follow(ms, pose, fits, [])
+
+        show(0, 0., 1)
+        self.assertIsNone(model.seen)
+        show(40, 0., 2)
+        initial = model.rotation.copy()
+        show(80, .15, 1)
+        show(120, .30, 1)
+        self.assertTrue(model.partial)
+        self.assertEqual(model.seen, 120)
+        self.assertGreater(model.rotation[0, 1]-initial[0, 1], .1)
+        show(160, 1., 1)  # Too far from every recent alignment.
+        self.assertEqual(model.seen, 120)
+        show(400, .30, 1)
+        self.assertEqual(model.seen, 120)
+        show(440, .30, 2)
+        self.assertEqual(model.seen, 440)
+        self.assertFalse(model.partial)
+        self.assertEqual(model.state, SOLVED)
+        self.assertFalse(model.history)
+
+    def test_brief_opposite_center_read_does_not_flip_the_display(self):
+        model = CubeView()
+        faces = [Face(.95, xy, f*9) for f, xy in project(20, 20)[:2]]
+        self.assertEqual(faces[1].stickers, "U"*9)
+        for ms, face in [(0, "U"), (40, "D"), (80, "U")]:
+            faces[1].stickers = face*9
+            _, pose, fits = observation(faces)
+            self.assertEqual(len(fits), 1)
+            model.follow(ms, pose, fits, [])
+            self.assertEqual(model.seen, 0 if ms == 40 else ms)
+            self.assertEqual(model.centers()["U"], "U")
 
     def test_pair_animation_and_all_endpoints(self):
         model = CubeView()

@@ -125,6 +125,7 @@ class SettledTracker:
 
     def step(self, ms, faces, flow=None):
         sample, pose, fits = observation(faces)
+        self.observation = pose, fits
         if self.slide and ms-self.slide[0] > 350:
             self.slide = None
         if self.locked and flow is not None and self.slots is not None:

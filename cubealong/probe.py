@@ -156,13 +156,7 @@ class Probe:
             self.covered = False
             self.last_ready = None
         # Keep display smoothing and relative notation out of recognition.
-        if isinstance(self.tracker, TemporalTracker):
-            rotation, observed = self.tracker.grip.rotation, self.tracker.grip.updated
-        else:
-            rotation, observed = self.tracker.rotation, self.tracker.oriented_at
-        direct = (observed == ms and sample["faces"] >= 2 and not sample.get("pattern_grip")
-                  and not sample.get("projected") and not sample["conflicts"])
-        self.model.update(ms, rotation if direct else None, self.moves)
+        self.model.follow(ms, *self.tracker.observation, self.moves)
         # Keep the instruction legible through brief dropouts. The live
         # visibility label and amber indicator still reflect each frame.
         if sample["status"] == "lost":

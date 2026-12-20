@@ -112,8 +112,46 @@ class CubeView:
     def __init__(self, state=SOLVED):
         self.state = state
         self.rotation = self.grip = self.seen = None
+        self.partial = False
+        self.outlines = {}
         self.history = []
         self.animation = []
+
+    def _read_grip(self, ms, pose, fits):
+        if pose is None or not len(fits) or np.count_nonzero(pose.colors) < 5:
+            return None, False
+        direct = len(fits) == 1 and not any(f.projected for f in pose.faces)
+        candidates = pose.rotation @ ROTATIONS[fits].transpose(0, 2, 1)
+        if self.seen is None or ms-self.seen > 180:
+            # One center alone cannot recover the roll after a gap.
+            return (candidates[0], False) if direct else (None, False)
+
+        # A misread center can flip a two-face fit by 180 degrees in one
+        # frame. Allow a larger step with direct evidence (~55 vs ~32
+        # degrees), but wait for reacquisition on abrupt changes.
+        cosines = ((self.rotation*candidates).sum(axis=(1, 2))-1)/2
+        near = np.flatnonzero(cosines > (.57 if direct else .85))
+        if len(near) != 1:
+            return None, False
+        return candidates[near[0]], not direct
+
+    def follow(self, ms, pose, fits, moves):
+        """Carry the display through a partial view without changing the move search."""
+        rotation, self.partial = self._read_grip(ms, pose, fits)
+        if rotation is not None:
+            # A single plane can change the estimated tilt even if the cube
+            # hasn't moved. Compare against the last accepted outlines.
+            outlines = {pose.colors[slots[4]]: f.corners-f.corners.mean(axis=0)
+                        for f, slots in zip(pose.faces, pose.cells)
+                        if pose.colors[slots[4]] and not f.projected}
+            common = outlines.keys() & self.outlines.keys()
+            if self.partial and common and all(
+                    np.linalg.norm(outlines[k]-self.outlines[k]) < .05*np.linalg.norm(outlines[k])
+                    for k in common):
+                rotation = self.rotation
+            else:
+                self.outlines = outlines
+        self.update(ms, rotation, moves)
 
     def update(self, ms, rotation, moves):
         if rotation is not None:
@@ -203,11 +241,13 @@ class ModelPanel:
         self.photo = ImageTk.PhotoImage(picture)
         self.canvas.itemconfigure(self.image, image=self.photo)
         current = model.seen == ms
-        clear = current and sample["decision"] == "ready"
+        clear = current and not model.partial and sample["decision"] == "ready"
         if sample["decision"] == "rescan":
             status = "State unclear · rescan"
         elif not current:
             status = "Holding last grip"
+        elif model.partial:
+            status = "Following a partial view"
         elif not clear:
             status = "Checking sticker changes"
         else:

@@ -34,7 +34,7 @@ class Orientation:
     """Resolve the physical 3D axes and carry them across short partial views."""
 
     def __init__(self):
-        self.rotation = self.anchor = self.updated = None
+        self.rotation = self.anchor = None
 
     def register(self, ms, pose, fits, states, direct):
         if not len(fits):
@@ -59,7 +59,6 @@ class Orientation:
             continued = True
         if costs[choice] <= 1:
             self.rotation = rotations[choice]
-            self.updated = ms
             if direct:
                 self.anchor = ms
         return fits[choice], continued
@@ -139,6 +138,7 @@ class TemporalTracker:
 
     def step(self, ms, faces, flow=None):
         sample, pose, fits = observation(faces)
+        self.observation = pose, fits
         if self.last_seen is None or ms-self.last_seen > 250:
             self.window.clear()
             self.pair.clear()
