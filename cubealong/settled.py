@@ -5,8 +5,32 @@ from collections import deque
 import numpy as np
 
 from .faces import CENTERS
-from .pose import CENTER, SLOTS, fit_pose
+from .geometry import NORMALS, dot
+from .pose import CENTER, SLOTS, fit_pose, indices
+from .scan import TOP, face_points
 from .tracking import ACTIONS, CANONICAL, PERMUTATIONS, initial_state
+from .vision import FACES
+
+FACE_CELLS = {f: indices(face_points(f)) for f in TOP}
+
+
+def reveal_pair(pose, states, matches):
+    """Pick an adjacent face that best distinguishes the remaining explanations."""
+    known = [FACES[face] for face in pose.colors[CENTER] if face]
+    if not known:
+        return None
+    # Also distinguish doing nothing from a single plausible turn.
+    candidates = states[matches | (np.arange(len(matches)) == 0)]
+    scores = {}
+    for anchor in known:
+        for face, slots in FACE_CELLS.items():
+            if dot(NORMALS[anchor], NORMALS[face]) != 0:
+                continue
+            grids = candidates[:, slots]
+            differences = np.count_nonzero(grids[:, None] != grids[None, :], axis=2)
+            scores[anchor, face] = (np.count_nonzero(differences), face not in known,
+                                    int(differences.sum()))
+    return max(scores, key=scores.get)
 
 
 def observation(faces):
@@ -49,26 +73,39 @@ class SettledTracker:
         self.start_views = deque()
         self.evidence = deque()
         self.previous = None
+        self.last_clean = None
         self.conflict_since = None
 
     def step(self, ms, faces):
         sample, pose, fits = observation(faces)
-        if self.previous is None or ms - self.previous > 250:
+        if self.last_clean is None or ms - self.last_clean > 250:
             self.evidence.clear()
             self.start_views.clear()
+        if self.previous is None or ms - self.previous > 250:
             self.conflict_since = None
         if not len(fits) or sample["visible"] < 6:
             return sample
-        anchored = len(fits) == 1 and sample["visible"] >= 10
-        if not anchored and not self.locked:
-            return sample
-
         # With one center, keep all four possible twists of the visible face.
         # A move is plausible if ANY registration agrees with the camera.
         readings = pose.colors[CANONICAL[fits]]
         states = self.state[PERMUTATIONS]
         errors = (readings[:, None] != 0) & (readings[:, None] != states)
-        costs = errors.sum(axis=2).min(axis=0)
+        direct = len(fits) == 1 and sample["visible"] >= 10
+        per_grip = errors.sum(axis=2)
+        if len(fits) > 1 and sample["visible"] >= 10:
+            # A second center may be covered. Require a unique, exact fit
+            # across the visible sticker pattern on at least two faces.
+            # Include every legal turn once the starting scan is registered.
+            scores = per_grip.min(axis=1) if self.locked else per_grip[:, 0]
+            if scores.min() == 0 and np.partition(scores, 1)[1] >= 3:
+                choice = [scores.argmin()]
+                fits = fits[choice]
+                readings, errors, per_grip = readings[choice], errors[choice], per_grip[choice]
+                sample["pattern_grip"] = True
+        anchored = direct or sample.get("pattern_grip", False)
+        if not anchored and not self.locked:
+            return sample
+        costs = per_grip.min(axis=0)
         matches = costs == 0
         if anchored:
             self.previous = ms
@@ -85,9 +122,15 @@ class SettledTracker:
                     self.conflict_since = ms
                 if ms - self.conflict_since >= 1500:
                     sample["decision"] = "rescan"
-                self.evidence.clear()
+                # A noisy reading cannot vote. Keep recent clean evidence
+                # only if the same move is still the unique closest fit.
+                compatible = (best and costs[best] == 1 and (costs == 1).sum() == 1
+                              and all(entry[1][best] for entry in self.evidence))
+                if not compatible:
+                    self.evidence.clear()
                 self.start_views.clear()
                 return sample
+            self.last_clean = ms
             self.conflict_since = None
         if not matches.any():
             return sample
@@ -101,9 +144,11 @@ class SettledTracker:
                     [e[1] for e in self.evidence])).any():
                 self.evidence.clear()
             if not anchored:
+                sample["reveal"] = reveal_pair(pose, states, matches)
                 return sample
             if self.locked and matches[1:].any():
                 sample["ambiguous"] = True
+                sample["reveal"] = reveal_pair(pose, states, matches)
                 return sample
             self.evidence.clear()
             sample["status"] = "tracked"
@@ -128,9 +173,11 @@ class SettledTracker:
             if not possible.any():
                 self.evidence.clear()
                 possible = matches
-        self.evidence.append((ms, matches, readings[0] if anchored else None))
+        self.evidence.append((ms, matches, readings[0] if anchored else None, direct))
         sample["possible"] = [ACTIONS[i] for i in np.flatnonzero(possible)]
-        if not anchored:
+        if not direct or possible.sum() != 1:
+            sample["reveal"] = reveal_pair(pose, states, possible)
+        if not direct:
             return sample
         if possible.sum() != 1:
             sample["ambiguous"] = True
@@ -138,7 +185,7 @@ class SettledTracker:
         best = possible.argmax()
         sample.update(status="tracked", decision="provisional", pending=[ACTIONS[best]])
         registered = [e[2] for e in self.evidence if e[2] is not None]
-        if len(registered) < 2 or len(self.evidence) < 3 or ms-self.evidence[0][0] < 100:
+        if sum(e[3] for e in self.evidence) < 2 or len(self.evidence) < 3 or ms-self.evidence[0][0] < 100:
             return sample
         # Count distinct observed stickers, never repeated votes at one spot.
         # Single-face views can narrow possibilities but cannot replace the
@@ -147,6 +194,7 @@ class SettledTracker:
         differences = (states[:, visible] != states[best, visible]).sum(axis=1)
         if differences[0] < 3 or np.delete(differences, best).min() < 2:
             sample["ambiguous"] = True
+            sample["reveal"] = reveal_pair(pose, states, possible)
             return sample
         self.moves.append(ACTIONS[best])
         self.state = states[best].copy()

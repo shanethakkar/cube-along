@@ -45,6 +45,27 @@ def view(state, rotation):
 
 
 class CalibrationTests(unittest.TestCase):
+    def test_local_white_reference_resolves_orange_without_changing_palette(self):
+        palette = Palette({f: [COLORS[f][::-1]]*9 for f in ORDER})
+        saved = palette.centers.copy()
+        for stickers in ("UUULLLBBB", "LLLRRRDDD"):
+            cool = np.uint8(np.clip(image(stickers)*[1.27, 1, .78], 0, 255))
+            labels = palette.stickers(cool, GUIDE)
+            if "U" in stickers:
+                self.assertEqual(labels, stickers)
+            else:
+                self.assertEqual(labels, "???RRRDDD")
+        np.testing.assert_array_equal(saved, palette.centers)
+
+    def test_angled_faces_require_enough_resolution_at_both_ends(self):
+        from check_angles import project
+        palette = Palette({f: [COLORS[f][::-1]]*9 for f in ORDER})
+        frame = np.full((768, 432, 3), COLORS["B"][::-1], np.uint8)
+        narrow = dict(project(-18, 9))["L"]
+        self.assertIsNone(read_face(frame, narrow))
+        self.assertEqual(read_face(frame, narrow, palette=palette).stickers, "B"*9)
+        self.assertIsNone(read_face(frame, .6*narrow, palette=palette))
+
     def test_dark_logo_and_glare_do_not_supply_the_center_color(self):
         scan = GuidedScan()
         start = grids(START)
@@ -198,6 +219,50 @@ class CalibrationTests(unittest.TestCase):
 
 
 class GripTests(unittest.TestCase):
+    def test_flickering_cell_does_not_erase_clean_votes_or_supply_them(self):
+        tracker = SettledTracker()
+        for i in range(6):
+            tracker.step(i*50, measured_faces(sample(0, SOLVED)))
+        after = moved(SOLVED, "U")
+        for i in range(6, 13):
+            faces = measured_faces(sample(0, after))
+            if i%3:
+                faces[0].stickers = faces[0].stickers[:-1] + "B"
+            tracker.step(i*50, faces)
+            self.assertEqual(tracker.moves, ["U"] if i == 12 else [])
+
+    def test_sticker_pattern_can_restore_grip_but_not_confirm_turn_alone(self):
+        tracker = SettledTracker(grids(START))
+        for i in range(16):
+            state = START if i < 6 else moved(START, "R")
+            faces = measured_faces(sample(0, state))
+            for face in faces[1:]:
+                face.stickers = face.stickers[:4]+"?"+face.stickers[5:]
+            row = tracker.step(i*50, faces)
+            if i == 5:
+                self.assertTrue(row["pattern_grip"])
+                self.assertTrue(tracker.locked)
+            self.assertEqual(tracker.moves, [])
+        for i in range(16, 22):
+            tracker.step(i*50, measured_faces(sample(0, moved(START, "R"))))
+        self.assertEqual(tracker.moves, ["R"])
+
+    def test_requested_pair_is_adjacent_and_resolves_hidden_turn(self):
+        from check_angles import show_pair
+        from cubealong.geometry import NORMALS, dot
+        tracker = SettledTracker()
+        for i in range(5):
+            tracker.step(i*40, measured_faces(sample(0, SOLVED)))
+        after = moved(SOLVED, "F'")
+        row = tracker.step(200, measured_faces(sample(0, after, one=True)))
+        self.assertFalse(tracker.moves)
+        anchor, other = row["reveal"]
+        self.assertEqual(anchor, "F")
+        self.assertEqual(dot(NORMALS[anchor], NORMALS[other]), 0)
+        for i in range(6):
+            tracker.step(600+i*40, show_pair(after, row["reveal"]))
+        self.assertEqual(tracker.moves, ["F'"])
+
     def test_likely_turn_with_one_color_error_is_only_a_hint(self):
         probe = Probe()
         for i in range(6):

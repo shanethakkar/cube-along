@@ -71,6 +71,12 @@ def visibility(sample, grids):
 def guidance(sample):
     """Describe visible uncertainty without turning a guess into an event."""
     options = sample.get("possible", [])
+    if sample.get("reveal"):
+        anchor, face = sample["reveal"]
+        tilt = f"Show {NAMES[face]} beside {NAMES[anchor]} without twisting a layer."
+        if len(options) == 1:
+            return f"Possible {turn_label(options[0]).lower()}. {tilt}"
+        return tilt
     if len(options) == 1:
         return f"Possible {turn_label(options[0]).lower()}. Tilt to show another center and hold still."
     if options:

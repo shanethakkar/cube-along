@@ -45,6 +45,7 @@ def features(bgr):
 
 class Palette:
     def __init__(self, readings):
+        self.white = np.float32(readings["U"][4])
         self.centers = features(np.array([readings[f][4] for f in ORDER]))
         for i, a in enumerate(self.centers):
             for j, b in enumerate(self.centers[:i]):
@@ -60,7 +61,21 @@ class Palette:
         return np.where(uncertain, len(ORDER), labels)
 
     def stickers(self, image, corners):
-        labels = self.classify(patches(image, corners))
+        pixels = patches(image, corners)
+        labels = self.classify(pixels)
+        # White stickers on this plane can reveal a change of color cast
+        # since the scan. Only revisit undecided pixels and never feed the
+        # correction back into the calibrated palette.
+        neutral = (labels == ORDER.index("U")).mean(axis=1) >= .85
+        unclear = labels == len(ORDER)
+        if neutral.sum() >= 2 and unclear.any():
+            whites = np.median(pixels[neutral], axis=1)
+            chroma = whites / np.maximum(whites.mean(axis=1, keepdims=True), 1)
+            if whites.min() > 95 and np.ptp(chroma, axis=0).max() < .09:
+                gain = self.white/self.white.mean() / chroma.mean(axis=0)
+                if np.max(abs(gain-1)) > .07:
+                    adjusted = np.clip(pixels[unclear]*np.clip(gain, .8, 1.25), 0, 255)
+                    labels[unclear] = self.classify(adjusted)
         counts = np.bincount((labels + 7*np.arange(9)[:, None]).ravel(), minlength=63)
         return "".join(ORDER[row.argmax()] if row.max() >= 87 else "?"
                        for row in counts.reshape(9, 7)[:, :6])

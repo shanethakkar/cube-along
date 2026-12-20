@@ -63,9 +63,17 @@ def read_face(image, corners, confidence=1.0, *, cool=False, lighting=None, pale
     corners = np.ascontiguousarray(corners, np.float32)
     hull = cv2.convexHull(corners)
     area = cv2.contourArea(corners, oriented=True)
-    if (area < image.shape[0]*image.shape[1]*.006 or len(hull) != 4 or
-            area < .18 * np.max(np.sum((corners - np.roll(corners, 1, axis=0))**2, axis=1))):
+    if area < image.shape[0]*image.shape[1]*.006 or len(hull) != 4:
         return None
+    longest_sq = np.max(np.sum((corners - np.roll(corners, 1, axis=0))**2, axis=1))
+    if area < .18*longest_sq:
+        # A close, angled side can still give several pixels per sticker.
+        # Require resolution on both ends, even under foreshortening.
+        if palette is None or area < .12*longest_sq:
+            return None
+        grid = project_grid(corners, CENTERS).reshape(3, 3, 2)
+        if any(np.min(np.linalg.norm(np.diff(grid, axis=i), axis=2)) < 9 for i in (0, 1)):
+            return None
     if palette is not None:
         stickers = palette.stickers(image, corners)
         return Face(confidence, corners, stickers) if stickers.count("?") <= 7 else None

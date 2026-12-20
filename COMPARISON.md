@@ -88,16 +88,16 @@ A guided learner can pause between turns. That gives us time to check a held vie
 
 - [Herbert Kociemba's webcam work](https://kociemba.org/computervision.html) looks for locally uniform sticker colors. [Cerberus Cube Pro](https://github.com/CerberusMrXi/Cerberus-Cube-Pro) uses multiple observations and measured centers with a focused review step. Our scan follows a nearly front-facing grid, checks color consistency over time and across each sticker patch, and allows a single retake. When the pose model misses a face, we look for a regular 3×3 pattern of sticker edges. A fixed guide is also available.
 - [Rubik's Cube Vision](https://github.com/E-rain159/rubiks-cube-vision) describes combining Lab and HSV and checking piece legality during a static scan. [Cube Solver Lab](https://github.com/neichen/cube-solver/blob/main/docs/DEVELOPMENT.md) describes measuring cell medians, calibrating from centers and checking legal pieces. We compare brightness-normalized Lab colors and saturation-weighted hue against six measured centers. Ambiguous stickers stay unknown. We require a legal scan and ask the user to review it.
-- [ETH Zürich's cube robot](https://leggedrobotics.github.io/rubik-skills/) uses center colors to resolve the cube's orientation after geometric pose estimation. Their setup uses depth sensing and a large cube. Our webcam check fits perspective grids and requires a unique registration from the visible centers among 24 rotations. A whole-cube rotation can change this registration while preserving the sticker state.
+- [ETH Zürich's cube robot](https://leggedrobotics.github.io/rubik-skills/) uses center colors to resolve the cube's orientation after geometric pose estimation. Their setup uses depth sensing and a large cube. Our webcam check fits perspective grids and compares rotations consistent with the visible centers. A whole-cube rotation can change this registration while preserving the sticker state.
 - [Rubik's Cube Move Recognition](https://github.com/SohamJ2005/rubiks-cube-move-recognition) separates whole-cube rotations, quarter turns and inactivity in labeled clips. We have no tap marking the end of a live turn. We instead compare the last confirmed state and all 18 outer turns with the visible stickers. The requested action never enters that comparison.
 
 These references informed the design. We did not run their pipelines or use their reported accuracy as a webcam benchmark.
 
 ### What counts as a turn
 
-Use a verified start. At least two fitted faces, two identifiable adjacent centers and ten visible stickers must agree with the starting state. A partial view with a single center leaves four rotations. Retain a legal move if any remaining registration fits. Intersect candidate sets across compatible views over 500 ms. At least three observations spanning 100 ms must support the action. At least two of them must have an unambiguous grip. Count distinct sticker positions observed at least twice in those registered views. The selected move must agree with the readings and differ on at least three of these positions from standing still and two from every other move.
+Use a verified start. At least ten visible stickers across multiple fitted faces must agree with the starting state. A partial view with a single center leaves four rotations. If only one center is readable, a sticker pattern can establish grip when it matches exactly and every other rotation has at least three conflicts. Retain a legal move if any remaining registration fits. Intersect candidate sets across compatible views over 500 ms. At least three observations spanning 100 ms must support the action. At least two of them, including the final view, must have two readable centers and ten visible stickers. Count distinct sticker positions observed at least twice in those registered views. The selected move must agree with the readings and differ on at least three of these positions from standing still and two from every other move.
 
-A uniquely closest turn with one conflicting sticker can produce a hint if the next best alternative has at least three conflicts and staying still has at least four. A conflicting view supplies no votes. The preview marks disagreements without relabeling the measured colors. Gaps over 250 ms discard pending evidence. An incompatible view for 1.5 seconds prompts the player to show another angle. Ambiguity leaves the last accepted state intact. A consistent misreading or multiple moves between observations can still fool this check.
+A uniquely closest turn with one conflicting sticker can produce a hint if the next best alternative has at least three conflicts and staying still has at least four. A conflicting view supplies no votes. One wrong sticker can leave recent evidence intact if the same turn remains the unique closest match. The preview marks disagreements without relabeling the measured colors. Gaps over 250 ms discard pending evidence. An incompatible view for 1.5 seconds prompts the player to show another angle. Ambiguity leaves the last accepted state intact. A consistent misreading or multiple moves between observations can still fool this check.
 
 ### Reproduce the checks
 
@@ -112,3 +112,39 @@ PYTHONPATH=. .venv/bin/python tests/check_settled.py "$run/faces.jsonl"
 - **Controlled views.** The tests exercise 18 moves and their inverses in 24 grips, with whole-cube rotations between actions. They also test a wrong turn, missing centers, a single visible face, a transient glimpse, conflicting readings and recovery. These use projected grids with known geometry. Separate synthetic images test six-face calibration, dimming, glare and retaking a misoriented face.
 - **Annotated colors.** On the same 30 points as the Qbr check, both the default and calibrated readers got 26 right, left four unknown and rejected five of six hand points. The calibration proxy uses annotated colors from the other five frames. During development, Lab alone got 24 right. These frames informed the change and cannot establish an improvement on a new device.
 - **Individual turns in recorded footage.** Of 91 turns in `bef12b32`, 26 had enough time for the check. We require 20 frames before onset after allowing 18 frames for the previous move to finish, and 38 frames after onset before an eight-frame buffer for the next move. The other 65 were excluded. On the development GPU grids, **13 were correct, five were missed and eight lacked an initial grip**. No wrong or extra moves were reported in those 26 trials. Each trial starts independently from the true pre-turn state derived from the log. The tracker sees only that starting scan and the sampled camera grids. This tests single turns with known boundaries and the original color reader. It does not measure continuous solve accuracy or the new scan's accuracy.
+
+## Angle and lighting checks
+
+The camera-free stress suite compares the current code with commit `afb8ed8`. Both use the same generated trials. Two random seeds each cover 18 turns at six angles per condition, for 216 trials per row. The camera faces the player at zero yaw. Yaw and elevation in degrees are (0, 30), (−30, 30), (30, 30), (47, 12), (−18, 9) and (70, 20). Each trial starts from a known scramble with a clear starting view. A brief gap precedes the test view. Projected corners and labels stand in for the detector and sticker reader in these turn tests.
+
+| Single turn | Earlier correct | Current correct | Current misses |
+| --- | ---: | ---: | ---: |
+| Clear stickers | 185 | 204 | 12 |
+| Noisy corner positions | 202 | 204 | 12 |
+| Three unreadable stickers per face | 171 | 201 | 15 |
+| One incorrect sticker in two of three frames | 0 | 206 | 10 |
+
+Neither version reported a wrong or extra move in these trials. Both withheld all turns in 648 additional trials covering whole-cube rotations, idle cubes with flickering labels and hidden changes with no visible evidence. The scenarios use different random observations. Noise can move a narrow grid across a detection threshold, so a noisy row can score higher than a clear row.
+
+The tracker suggests showing an adjacent face whose sticker patterns distinguish the largest number of remaining pairs of explanations. For 48 of the 49 initial misses it proposed a view. A separate simulation rotated the cube to show the requested two faces without noise or occlusion. This resolved 46 of those 48. The table keeps the initial misses. Real users may have difficulty showing both centers.
+
+**Color check.** This separate test projects synthetic sticker pixels through the actual calibrated reader with supplied corners. The camera calibration stays fixed. A narrow grid can now pass if its projected cell centers remain at least nine pixels apart along both grid axes. A bounded correction uses consistent local white samples to retry unclear pixels. Of 1,728 sticker samples per lighting condition, correct readings rose from 1,355 to 1,547 under the cool cast and from 1,550 to 1,652 under simulated reflections. Neutral, shaded and warm readings rose from 1,620 to 1,728 each. Remaining patches were unreadable. These controlled trials do not model real skin, camera auto-exposure or detector misses.
+
+**Public recording.** We also ran the calibrated reader on `bef12b32` with the same 26 single-turn windows above. There was no guided scan, so we used the labeled sticker colors from the separate `079b18ce` recording as a proxy. With identical cached detector corners, correct estimates increased from 11 to 12. The current run missed four turns and failed to establish ten initial grips. No wrong moves were emitted. The original lighting profiles still scored 13 on these development windows. No result here establishes a gain on a different webcam.
+
+### Reproduction
+
+Use the [tracking setup](README.md#perspective-grids-and-pose) and both default recordings. The synthetic checks do not use a model or video. For the public recording, the first run saves detector corners locally. Use a fresh output path for each measurement. To accelerate the first extraction, substitute the GPU Python environment and append `--cuda`.
+
+```bash
+run=$(mktemp -d local-data/angles.XXXXXXXX)
+mkdir "$run/previous"
+git archive afb8ed8 cubealong | tar -x -C "$run/previous"
+for code in "$run/previous" .; do
+  for seed in 71 2026; do
+    PYTHONPATH="$code" .venv/bin/python tests/check_angles.py --seed "$seed"
+  done
+done
+PYTHONPATH=. .venv/bin/python tests/check_camera_replay.py "$run/corners.jsonl" "$run/current.jsonl"
+PYTHONPATH="$run/previous" .venv/bin/python tests/check_camera_replay.py "$run/corners.jsonl" "$run/previous.jsonl"
+```
