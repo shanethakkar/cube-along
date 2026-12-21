@@ -41,6 +41,7 @@ def live(folder, model, activity, device):
     tracker = LiveRecovery(LiveModels(model, activity, device))
     capture = cv2.VideoCapture(str(folder/"camera.mp4"))
     counts = Counter()
+    lost = disputed = 0
     try:
         with (folder/"frames.jsonl").open() as stream:
             for row, image in align(map(json.loads, stream), video(capture)):
@@ -48,11 +49,14 @@ def live(folder, model, activity, device):
                 before = tracker.preview.changes
                 info = tracker.step(ms, image, measured_faces(row))
                 counts[info["status"]] += 1
+                lost += int(info["grip_age_ms"] is None or info["grip_age_ms"] > 300)
+                disputed += int(info["disputed"])
                 if tracker.preview.changes != before:
                     print(f"{ms/1000:8.3f} s", info["reason"],
                           "tentative" if info["tentative"] else "matches anchor")
     finally:
         capture.release()
+    print("Frames", counts.total(), "Grip lost", lost, "Layout disputed", disputed)
     print("Views", dict(counts), "Display changes", tracker.preview.changes, "Supported updates", tracker.changes)
 
 

@@ -6,8 +6,11 @@ import cv2
 import numpy as np
 
 from .calibration import ORDER
+from .estimation import neighborhoods
+from .grips import extra_centers
 from .pose import CENTER, ROTATIONS, SLOTS
 from .recovery import Recovery, measure
+from .tracking import ACTIONS
 from .vision import FACES
 
 WARM = np.array([color in ("R", "L") for color in FACES])
@@ -67,6 +70,78 @@ def contradicts(views, previous, best):
     return bool(np.all(changed.any(axis=1)))
 
 
+class NearbyLayouts:
+    """Recheck short paths from the last supported layout independently of the beam."""
+
+    def __init__(self):
+        self.frames = deque(maxlen=8)
+        self.anchor = None
+
+    def step(self, ms, views, anchor, displayed):
+        if not np.array_equal(anchor, self.anchor):
+            self.frames.clear()
+            self.anchor = anchor.copy()
+            permutations, depths = neighborhoods()
+            self.depth = depths[depths <= 2]
+            self.layouts = anchor[permutations[:len(self.depth)]]
+        if not len(views) or np.count_nonzero(views[0]) < 10:
+            return None
+        current = views[0]
+        if len(views) > 1:
+            # A partial view needs a unique matching (roll, layout) even
+            # among the anchor and all single turns. Keep it display-only.
+            if np.count_nonzero(current) < 12 or not np.all(
+                    np.count_nonzero((views != 0) & (views != displayed), axis=1) >= 2):
+                return None
+            short = self.layouts[:len(ACTIONS)]
+            fits = np.all((views[:, None] == 0) | (views[:, None] == short), axis=2)
+            rolls = np.nonzero(fits)[0]
+            if len(rolls) != 1:
+                return None
+            current = views[rolls[0]]
+        while self.frames and ms-self.frames[0][0] > 240:
+            self.frames.popleft()
+        self.frames.append((ms, current.copy(), len(views) == 1))
+        if len(self.frames) < 3 or not contradicts(views, displayed, current):
+            return None
+        agree = [(t, row, direct) for t, row, direct in self.frames
+                 if not np.any((row != 0) & (current != 0) & (row != current))]
+        if len(agree) < 3 or ms-agree[0][0] < 90:
+            return None
+        samples = np.stack([row for _, row, _ in agree])
+        seen = (samples != 0).sum(axis=0) >= 2
+        colors = samples.max(axis=0)
+        if np.any((samples != 0) & (samples != colors)):
+            return None
+        changed = seen & (colors != displayed) & ~(WARM[colors] & WARM[displayed])
+        if seen.sum() < 12 or changed.sum() < 3:
+            return None
+        errors = np.count_nonzero(self.layouts[:, seen] != colors[seen], axis=1)
+        options = np.flatnonzero(errors == 0)
+        if not len(options):
+            return None
+        first = options[0]
+        depth = self.depth[first]
+        if depth == 2:
+            # Two turns have far more rivals. Require the repeated stickers
+            # to be in sight together in a uniquely registered view now.
+            direct = [row for _, row, unique in agree if unique]
+            if len(views) != 1 or len(direct) < 3:
+                return None
+            verified = (np.count_nonzero(direct, axis=0) >= 2) & (current != 0)
+            if verified.sum() < 14 or np.count_nonzero(verified & (colors != anchor)) < 5:
+                return None
+            rivals = np.count_nonzero(self.layouts[:, verified] != colors[verified], axis=1)
+            if np.count_nonzero(rivals < 2) != 1:
+                return None
+        if np.count_nonzero((errors < 2) & (self.depth <= depth)) != 1:
+            return None
+        candidate = self.layouts[first]
+        if np.all((current == 0) | (current == candidate)):
+            return candidate
+        return None
+
+
 class LayoutPreview:
     """Hold the last displayed layout while a new leader is being checked."""
 
@@ -74,11 +149,13 @@ class LayoutPreview:
         self.state = start.copy()
         self.leader = None
         self.samples = deque(maxlen=8)
+        self.conflicts = deque(maxlen=6)
+        self.disputed = False
         self.changes = 0
         self.reason = "start"
         self.changed_at = self.last_fit = None
 
-    def step(self, ms, best, margin, views, update, pooled=None):
+    def step(self, ms, best, margin, views, update, pooled=None, nearby=None):
         if (not np.array_equal(best, self.leader) or
                 (self.samples and ms-self.samples[-1][0] > 180)):
             self.leader = best.copy()
@@ -86,8 +163,11 @@ class LayoutPreview:
             self.samples.clear()
         self.samples.append((ms, views.copy()))
         reason = None
+        selected = best
         if update is not None:
-            reason = "supported"
+            reason, selected = "supported", update
+        elif nearby is not None:
+            reason, selected = "nearby", nearby
         elif (ms-self.since >= 65 and margin >= 4 and not np.array_equal(best, self.state)
               and len(views) and np.any(np.all((views == 0) | (views == best), axis=1))):
             hits = sum(contradicts(v, self.state, best) for stamp, v in self.samples
@@ -102,16 +182,26 @@ class LayoutPreview:
                     reason = "pooled"
 
         if reason:
-            selected = update if update is not None else best
             if not np.array_equal(self.state, selected):
                 self.changes += 1
                 self.state = selected.copy()
                 self.changed_at = ms
                 self.last_fit = None
+                self.conflicts.clear()
+                self.disputed = False
             self.reason = reason
-        if len(views) and np.any(np.all((views == 0) | (views == self.state), axis=1)
-                                 & (np.count_nonzero(views, axis=1) >= 6)):
-            self.last_fit = ms
+        if len(views) and np.count_nonzero(views[0]) >= 6:
+            errors = np.count_nonzero((views != 0) & (views != self.state), axis=1)
+            if errors.min() == 0:
+                self.last_fit = ms
+                self.conflicts.clear()
+                self.disputed = False
+            elif errors.min() >= 2:
+                self.conflicts.append(ms)
+                while ms-self.conflicts[0] > 250:
+                    self.conflicts.popleft()
+                if self.stale(ms) and len(self.conflicts) >= 3 and ms-self.conflicts[0] >= 90:
+                    self.disputed = True
         return reason
 
     def stale(self, ms):
@@ -125,6 +215,7 @@ class PreviewTracker:
         self.search = Recovery(start, partial=True, rapid=rapid)
         self.stickers = StickerMemory()
         self.preview = LayoutPreview(start)
+        self.nearby = NearbyLayouts()
 
     def observe(self, ms, faces, activity, prob):
         pose, fits, views, patterns = measure(faces)
@@ -135,7 +226,8 @@ class PreviewTracker:
         moving = (activity >= .5 or search.last_branch == ms or
                   not np.array_equal(self.preview.leader, best))
         pooled = self.stickers.step(ms, pose, fits, moving)
-        self.preview.step(ms, best, self.margin, views, update, pooled)
+        nearby = self.nearby.step(ms, views, search.anchor, self.preview.state)
+        self.preview.step(ms, best, self.margin, views, update, pooled, nearby)
         return pose, fits, views, patterns, update
 
 
@@ -145,6 +237,42 @@ class GripCandidates:
     def __init__(self):
         self.angles = self.costs = self.last = self.direct = None
         self.pending = None
+        self.hints = deque(maxlen=5)
+
+    def second_center(self, ms, pose, fits, faces):
+        """Allow a repeated weak second center to guide only the display angle."""
+        if len(fits) != 4 or np.count_nonzero(pose.colors) < 5:
+            self.hints.clear()
+            return None
+        hints = extra_centers(pose, faces)
+        for face, cells in zip(pose.faces, pose.cells):
+            if pose.colors[cells[4]] or face.votes is None or face.projected:
+                continue
+            if face.visibility is not None and face.visibility[4] < .7:
+                continue
+            votes = face.votes[4]
+            first, second = sorted(votes, reverse=True)[:2]
+            color = ORDER[votes.argmax()]
+            if (color not in "RL" and first >= .38 and first-second >= .28
+                    and face.stickers.count(color) >= 3):
+                hints.append((cells[4], FACES.index(color)))
+        if not hints:
+            return None
+        choices = fits
+        for cell, color in hints:
+            choices = choices[SLOTS[choices, cell] == CENTER[color-1]]
+        if len(choices) != 1:
+            self.hints.clear()
+            return None
+        angle = pose.rotation @ ROTATIONS[choices[0]].T
+        if self.hints and (angle*self.hints[-1][1]).sum() < 2.85:
+            self.hints.clear()
+        while self.hints and ms-self.hints[0][0] > 260:
+            self.hints.popleft()
+        self.hints.append((ms, angle))
+        if len(self.hints) >= 3 and ms-self.hints[0][0] >= 65:
+            return angle
+        return None
 
     def step(self, ms, pose, fits):
         if self.last is not None and ms-self.last > 180:
@@ -173,7 +301,7 @@ class GripCandidates:
             return None
         return angles[costs.argmin()]
 
-    def follow(self, view, ms, pose, fits):
+    def follow(self, view, ms, pose, fits, faces=()):
         if len(fits) == 1 and view.rotation is not None:
             direct = pose.rotation @ ROTATIONS[fits[0]].T
             # A bad center can reverse the grip. Require another nearby
@@ -187,12 +315,25 @@ class GripCandidates:
             else:
                 self.pending = None
         inferred = self.step(ms, pose, fits)
+        hint = self.second_center(ms, pose, fits, faces)
+        if hint is not None and view.rotation is not None:
+            if ms-view.seen > 300 or (hint*view.rotation).sum() > 2.7:
+                view.partial = True
+                view.update(ms, hint, [])
+                self.remember(view, pose)
+                return
         if len(fits) == 1:
             view.follow(ms, pose, fits, [])
             return
         if (inferred is None or view.rotation is None or view.seen is None
                 or ms-view.seen > 180 or (inferred*view.rotation).sum() < 2.7):
-            view.follow(ms, None, (), [])
+            if (len(fits) == 4 and view.seen is not None and ms-view.seen <= 180
+                    and np.count_nonzero(pose.colors) >= 5):
+                # The center is still visible. Corner motion can measure roll
+                # even when a single plane has two plausible tilts.
+                view.follow(ms, pose, fits, [], continued=view.rotation)
+            else:
+                view.follow(ms, None, (), [])
             return
         # Preserve tilt when a lone square flips between two pose solutions.
         # With a second plane, follow tilt too, but damp weak measurements.
@@ -201,3 +342,10 @@ class GripCandidates:
             delta[:2] = 0.
         view.partial = True
         view.update(ms, cv2.Rodrigues(.55*delta)[0] @ view.rotation, [])
+        self.remember(view, pose)
+
+    @staticmethod
+    def remember(view, pose):
+        view.outlines = {pose.colors[slots[4]]: f.corners-f.corners.mean(axis=0)
+                         for f, slots in zip(pose.faces, pose.cells) if pose.colors[slots[4]]}
+        view.roll_target = view.rotation

@@ -1,9 +1,12 @@
 """Side-by-side camera experiment. The second tracker never writes to the move log."""
 
 from collections import deque
+from dataclasses import replace
 
+import cv2
 import numpy as np
 
+from .calibration import ORDER, patches
 from .layers import LayerMotion, SliceMotion
 from .model_view import CubeView
 from .preview import GripCandidates, PreviewTracker
@@ -38,6 +41,26 @@ class AdaptiveCrop:
         self.update_size(faces)
         crop, self.center = thumbnail(image, faces, self.center, size=self.size)
         return crop
+
+
+def green_edges(image, faces):
+    """Recheck yellow or undecided edges when the patch itself is strongly green."""
+    result = []
+    for face in faces:
+        if (face.projected or face.votes is None or
+                not any(c in "D?" for c in face.stickers)):
+            result.append(face)
+            continue
+        hue, sat, value = cv2.split(cv2.cvtColor(patches(image, face.corners), cv2.COLOR_BGR2HSV))
+        green = ((hue >= 52) & (hue <= 82) & (sat >= 75) & (value >= 72)).mean(axis=1)
+        labels = list(face.stickers)
+        for i in np.flatnonzero(green >= .78):
+            if i == 4 or (face.visibility is not None and face.visibility[i] < .7):
+                continue
+            if labels[i] == "D" or (labels[i] == "?" and face.votes[i, ORDER.index("F")] >= .2):
+                labels[i] = "F"
+        result.append(replace(face, stickers="".join(labels)))
+    return result
 
 
 class LiveModels:
@@ -90,8 +113,9 @@ class LiveRecovery(PreviewTracker):
         times, frames = zip(*self.frames)
         activity, prob = self.models(np.asarray(times), np.stack(frames))
         before = self.preview.changes
+        faces = green_edges(image, faces)
         pose, fits, views, patterns, update = self.observe(ms, faces, activity, prob)
-        self.grips.follow(self.view, ms, pose, fits)
+        self.grips.follow(self.view, ms, pose, fits, faces)
         if update is not None:
             self.changes += 1
             self.revisions += int(self.search.revised)
@@ -126,6 +150,6 @@ class LiveRecovery(PreviewTracker):
                     preview_changes=self.preview.changes, reason=self.preview.reason,
                     age_ms=ms-self.preview.changed_at if self.preview.changed_at is not None else None,
                     tentative=not np.array_equal(self.preview.state, self.search.anchor),
-                    stale=self.preview.stale(ms),
+                    stale=self.preview.stale(ms), disputed=self.preview.disputed,
                     layer=(dict(move=self.layer[0], degrees=round(self.layer[1]*90))
                            if self.layer else None))

@@ -9,13 +9,14 @@ if not all(importlib.util.find_spec(m) for m in ("numpy", "cv2", "PIL")):
 import cv2
 import numpy as np
 
-from cubealong.calibration import ORDER
+from cubealong.calibration import GUIDE, ORDER
+from cubealong.faces import Face
 from cubealong.geometry import SOLVED, moved
 from cubealong.layers import SliceMotion
-from cubealong.live import AdaptiveCrop
+from cubealong.live import AdaptiveCrop, green_edges
 from cubealong.model_view import CubeView, PLAYER, render
 from cubealong.pose import CENTER
-from cubealong.preview import GripCandidates, LayoutPreview, StickerMemory
+from cubealong.preview import GripCandidates, LayoutPreview, NearbyLayouts, StickerMemory
 from cubealong.recovery import measure
 from cubealong.tracking import initial_state
 from cubealong.vision import FACES
@@ -50,6 +51,58 @@ class CropTests(unittest.TestCase):
         for _ in range(15):
             crop.update_size([face])
         self.assertEqual(crop.size, 384)
+
+    def test_green_recheck_leaves_center_occlusions_and_original_alone(self):
+        frame = np.full((768, 432, 3), (60, 135, 60), np.uint8)
+        votes = np.zeros((9, 6))
+        votes[:, ORDER.index("D")] = 1
+        votes[1, :] = 0
+        votes[1, ORDER.index("F")] = .4
+        face = Face(.95, GUIDE, "D?D?DDUFD", votes, visibility=np.ones(9))
+        face.visibility[2] = 0
+        checked, = green_edges(frame, [face])
+        self.assertEqual(checked.stickers, "FFD?DFUFF")
+        self.assertEqual(face.stickers, "D?D?DDUFD")
+        frame[:] = (60, 160, 155)
+        self.assertEqual(green_edges(frame, [face])[0].stickers, face.stickers)
+        face.projected = True
+        frame[:] = (60, 135, 60)
+        self.assertIs(green_edges(frame, [face])[0], face)
+
+
+class RescueTests(unittest.TestCase):
+    def test_stuck_wrong_leader_and_undo_without_changing_anchor(self):
+        guard = NearbyLayouts()
+        preview = LayoutPreview(STARTING)
+        wrong = initial_state(["R", "U", "L"])
+        preview.step(0, wrong, 10, wrong[None], wrong)
+        for offset, observed in [(100, TOP), (400, STARTING)]:
+            for ms in range(offset, offset+101, 50):
+                nearby = guard.step(ms, observed[None], STARTING, preview.state)
+                reason = preview.step(ms, wrong, 10, observed[None], None, nearby=nearby)
+            self.assertEqual(reason, "nearby")
+            np.testing.assert_array_equal(preview.state, observed)
+            np.testing.assert_array_equal(guard.anchor, STARTING)
+
+    def test_two_turns_need_direct_evidence_and_reset_on_anchor_change(self):
+        guard = NearbyLayouts()
+        pair = initial_state(["B", "R"])
+        for ms in range(0, 301, 50):
+            self.assertIsNone(guard.step(ms, np.stack([pair, pair]), STARTING, STARTING))
+        for ms in (400, 450):
+            self.assertIsNone(guard.step(ms, pair[None], STARTING, STARTING))
+        np.testing.assert_array_equal(guard.step(500, pair[None], STARTING, STARTING), pair)
+        self.assertIsNone(guard.step(550, pair[None], TOP, STARTING))
+
+    def test_rolls_must_agree_on_a_unique_short_explanation(self):
+        guard = NearbyLayouts()
+        wrong = initial_state(["B", "R", "U"])
+        for ms in range(0, 301, 50):
+            for rival in (STARTING, initial_state(["F"])):
+                self.assertIsNone(guard.step(ms, np.stack([TOP, rival]), STARTING, wrong))
+        for ms in (400, 450, 500):
+            result = guard.step(ms, np.stack([TOP, initial_state(["U", "F"])]), STARTING, wrong)
+        np.testing.assert_array_equal(result, TOP)
 
 
 class PreviewTests(unittest.TestCase):
@@ -126,6 +179,17 @@ class PreviewTests(unittest.TestCase):
         self.assertIsNone(memory.step(175, pose, fits, False))
         self.assertIsNone(memory.step(210, None, [], False))
 
+    def test_stale_is_distinct_from_repeated_visual_disagreement(self):
+        self.step(0, STARTING[None])
+        self.step(400, [])
+        self.assertTrue(self.preview.stale(400))
+        self.assertFalse(self.preview.disputed)
+        for ms in (420, 470, 520):
+            self.step(ms, TOP[None], gap=0)
+        self.assertTrue(self.preview.disputed)
+        self.step(570, STARTING[None])
+        self.assertFalse(self.preview.disputed)
+
     def test_unobserved_votes_do_not_survive(self):
         memory = StickerMemory()
         grids = faces(SOLVED)
@@ -164,6 +228,37 @@ class GripTests(unittest.TestCase):
         self.assertEqual(view.seen, 80)
         memory.follow(view, 450, full, direct)
         self.assertEqual(view.seen, 450)
+
+    def test_weak_center_only_recovers_the_view_after_repetition(self):
+        view, memory = CubeView(), GripCandidates()
+        full, direct, _, _ = measure(faces(SOLVED))
+        memory.follow(view, 0, full, direct)
+        grids = faces(SOLVED)[:2]
+        weak = grids[0]
+        weak.votes = np.zeros((9, 6))
+        weak.votes[4, ORDER.index("F")] = .5
+        pose, fits, views, _ = measure(grids)
+        self.assertEqual(len(fits), 4)
+        for ms in (500, 540):
+            memory.follow(view, ms, pose, fits, grids)
+            self.assertEqual(view.seen, 0)
+        memory.follow(view, 580, pose, fits, grids)
+        self.assertTrue(view.partial)
+        self.assertEqual(view.seen, 580)
+        self.assertEqual(len(views), 4)
+        np.testing.assert_array_equal(measure(grids)[2], views)
+
+    def test_roll_can_continue_but_never_resume_after_a_gap(self):
+        view, memory = CubeView(), GripCandidates()
+        full, direct, _, _ = measure(faces(SOLVED))
+        memory.follow(view, 0, full, direct)
+        one, fits, _, _ = measure(faces(SOLVED, one=True))
+        for ms in range(50, 1601, 50):
+            memory.follow(view, ms, one, fits)
+        self.assertTrue(view.partial)
+        self.assertEqual(view.seen, 1600)
+        memory.follow(view, 1900, one, fits)
+        self.assertEqual(view.seen, 1600)
 
 
 class SliceTests(unittest.TestCase):

@@ -107,11 +107,12 @@ class ComparisonPanel:
         left = original.estimate if self.guesses else original.state
         right = search.states[0] if self.guesses else experiment.preview.state
         info = sample["comparison"]
-        layer = None if self.guesses else experiment.layer
+        disputed = info["disputed"] and not self.guesses
+        layer = None if self.guesses or disputed else experiment.layer
         held = info["stale"] or ms-view.seen > 300
         if recording:
             info["display"] = dict(
-                guesses=self.guesses, camera=self.camera,
+                guesses=self.guesses, camera=self.camera, muted=disputed,
                 original="".join(FACES[x] for x in left),
                 experimental="".join(FACES[x] for x in right),
                 rotation=view.rotation.round(5).tolist(), held=held,
@@ -119,7 +120,8 @@ class ComparisonPanel:
         for i, state in enumerate((left, right)):
             twist = layer if i else None
             dim = (i == 1 and held) or ms-view.seen > 300
-            key = (basis.tobytes(), state.tobytes(), twist, dim)
+            muted = i == 1 and disputed
+            key = (basis.tobytes(), state.tobytes(), twist, dim, muted)
             if key == self.keys[i]:
                 continue
             self.keys[i] = key
@@ -127,6 +129,8 @@ class ComparisonPanel:
                 self.photos[i] = self.photos[0]
             else:
                 picture = render(sticker_map(state), basis, *(twist or ()), size=self.size)
+                if muted:
+                    picture = picture.convert("L").convert("RGB")
                 if dim:
                     from PIL import ImageEnhance
                     picture = ImageEnhance.Brightness(picture).enhance(.55)
@@ -144,6 +148,8 @@ class ComparisonPanel:
             first = second = "Current guess"
         elif layer:
             second = "Slice in motion" if layer[0][0] in SLICES else "Layer in motion"
+        elif disputed:
+            second = "Layout lost"
         elif held:
             second = "Holding preview" if info["tentative"] else "Holding layout"
         elif info["tentative"]:
@@ -159,12 +165,16 @@ class ComparisonPanel:
         summary = f"{count} stickers differ" if count else "Both layouts match"
         if self.guesses:
             summary = "Guesses · " + summary
+        elif disputed:
+            summary = "Visible colors disagree"
         elif layer:
             summary = "Checking the turn"
-        c.itemconfigure(self.summary, text=summary, fill=AMBER if self.guesses or count else TEXT)
+        c.itemconfigure(self.summary, text=summary, fill=AMBER if self.guesses or disputed or count else TEXT)
         c.delete("centers")
         if self.guesses:
             hint = "Guesses can change. They never count as turns."
+        elif disputed:
+            hint = "The right cube is uncertain. Hold the layers still and tilt to show another side."
         elif not current or held:
             hint = "Show two centers to compare the layouts in your current grip."
         elif layer or info["tentative"]:
