@@ -11,6 +11,7 @@ from .grips import extra_centers
 from .pose import CENTER, ROTATIONS, SLOTS
 from .recovery import Recovery, measure
 from .rigid import JointLayouts, RigidTrack
+from .surface import SurfaceTrack
 from .tracking import ACTIONS
 from .vision import FACES
 
@@ -156,7 +157,8 @@ class LayoutPreview:
         self.reason = "start"
         self.changed_at = self.last_fit = None
 
-    def step(self, ms, best, margin, views, update, pooled=None, nearby=None, joint=None, anchor=None):
+    def step(self, ms, best, margin, views, update, pooled=None, nearby=None, joint=None,
+             anchor=None, *, surface=None, candidate=None):
         if (not np.array_equal(best, self.leader) or
                 (self.samples and ms-self.samples[-1][0] > 180)):
             self.leader = best.copy()
@@ -167,6 +169,8 @@ class LayoutPreview:
         selected = best
         if update is not None:
             reason, selected = "supported", update
+        elif candidate is not None:
+            reason, selected = "surface", candidate
         elif nearby is not None:
             reason, selected = "nearby", nearby
         elif joint is not None and not (margin >= 4 and np.any(
@@ -196,6 +200,13 @@ class LayoutPreview:
                 if contradicts(views, self.state, best) and contradicts(weak[None], self.state, best):
                     reason = "pooled"
 
+        if surface is not None:
+            known = surface != 0
+            if (reason not in ("supported", "surface") and
+                    (known.sum() < 5 or np.any(known & (surface != selected)))):
+                reason = None
+            if known.sum() >= 5:
+                views = surface[None]
         if reason:
             if not np.array_equal(self.state, selected):
                 self.changes += 1
@@ -205,7 +216,7 @@ class LayoutPreview:
                 self.conflicts.clear()
                 self.disputed = False
             self.reason = reason
-        if len(views) and np.count_nonzero(views[0]) >= 6:
+        if len(views) and np.count_nonzero(views[0]) >= (5 if surface is not None else 6):
             errors = np.count_nonzero((views != 0) & (views != self.state), axis=1)
             if errors.min() == 0:
                 self.last_fit = ms
@@ -233,8 +244,9 @@ class PreviewTracker:
         self.nearby = NearbyLayouts()
         self.body = RigidTrack()
         self.joint = JointLayouts()
+        self.surface = SurfaceTrack(start)
 
-    def observe(self, ms, faces, activity, prob, boxes=()):
+    def observe(self, ms, faces, activity, prob, boxes=(), patches=()):
         pose, fits, views, patterns = measure(faces)
         self.body.step(ms, pose, fits, faces, boxes)
         search = self.search
@@ -246,7 +258,20 @@ class PreviewTracker:
         pooled = self.stickers.step(ms, pose, fits, moving)
         nearby = self.nearby.step(ms, views, search.anchor, self.preview.state)
         joint = self.joint.step(ms, self.body, views, self.nearby, self.preview.state, WARM)
-        self.preview.step(ms, best, self.margin, views, update, pooled, nearby, joint, search.anchor)
+        candidate = self.surface.step(ms, patches, search.anchor, self.preview.state)
+        # A strip of a uniform side is distinctive during a short exercise.
+        # For mixed faces require independent support from the full search.
+        pixels = self.surface.row
+        if not self.surface.simple:
+            if candidate is not None and (not np.array_equal(candidate, best) or self.margin < 3
+                                          or np.count_nonzero(pixels) < 10):
+                candidate = None
+            pixels = None
+        elif candidate is not None and self.surface.direct != ms and not self.surface.at_start:
+            if np.count_nonzero(pixels) < 10 and not np.array_equal(candidate, best):
+                candidate = None
+        self.preview.step(ms, best, self.margin, views, update, pooled, nearby, joint,
+                          search.anchor, surface=pixels, candidate=candidate)
         return pose, fits, views, patterns, update
 
 
@@ -320,8 +345,39 @@ class GripCandidates:
             return None
         return angles[costs.argmin()]
 
-    def follow(self, view, ms, pose, fits, faces=(), body=None):
+    def follow_surface(self, view, ms, surface, direct):
+        rotation = surface.rotation
+        current = surface.pose
+        if view.seen is not None and ms-view.seen <= 300:
+            delta = cv2.Rodrigues(rotation @ view.rotation.T)[0].ravel()
+            # Compare the measured outline of the same plane. A nearly
+            # still square can yield wildly different tilt solutions.
+            face = current.faces[0]
+            center = current.colors[current.cells[0][4]]
+            old = view.outlines.get(center)
+            if old is not None:
+                edges = face.corners-face.corners.mean(axis=0)
+                error = min(np.linalg.norm(edges-np.roll(old, i, axis=0)) for i in range(4))
+                relative = error/max(1., np.linalg.norm(old))
+                delta[:2] *= np.clip(5*relative, .22, 1.)
+            if len(current.faces) == 1:
+                delta[:2] *= .45
+            # Limit large reacquisition steps while the previous view is live.
+            delta *= min(1., .65/max(.01, np.linalg.norm(delta)))
+            rotation = cv2.Rodrigues(delta)[0] @ view.rotation
+        view.partial = not direct
+        view.update(ms, rotation, [])
+        self.source = "surface" if surface.direct == ms else "continued"
+        self.remember(view, current)
+
+    def follow(self, view, ms, pose, fits, faces=(), body=None, surface=None):
         self.source = "partial"
+        if surface is not None and surface.last == ms:
+            direct = len(fits) == 1
+            if surface.direct == ms or (not direct and view.seen is not None and
+                                        (surface.rotation*view.rotation).sum() > 2.35):
+                self.follow_surface(view, ms, surface, direct)
+                return
         if len(fits) == 1 and view.rotation is not None:
             direct = pose.rotation @ ROTATIONS[fits[0]].T
             # A bad center can reverse the grip. Require another nearby

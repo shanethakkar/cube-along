@@ -1,15 +1,19 @@
 """Compare provisional layouts and supported changes on uninterrupted replays."""
 
 import argparse
+import hashlib
 from collections import Counter
 from pathlib import Path
 
+import cv2
 import numpy as np
 
 from cubealong.estimation import StateTracker, sticker_map
 from cubealong.live import AdaptiveCrop
 from cubealong.motion import Flow
 from cubealong.preview import PreviewTracker
+from cubealong.review import letterbox
+from cubealong.surface import read, sample
 from cubealong.scan import TOP, face_points
 from cubealong.recovery import Recovery, evidence
 from cubealong.teacher import BURSTS, DEV, FRESH, TEST
@@ -84,7 +88,28 @@ def assess(times, layouts, updates, events, states, observations=None):
     return counts
 
 
-def previews(times, rows, start, motion, prob):
+def video_frames(path, digest, rows):
+    """Read only the public frames corresponding to the cached camera grids."""
+    with path.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+            raise ValueError("Video does not match the measurements")
+    capture = cv2.VideoCapture(str(path))
+    index = -1
+    try:
+        for row in rows:
+            while index < row["frame"]:
+                if not capture.grab():
+                    raise ValueError("Truncated video")
+                index += 1
+            ok, raw = capture.retrieve()
+            if not ok or index != row["frame"]:
+                raise ValueError("Could not match video and grid")
+            yield letterbox(raw)
+    finally:
+        capture.release()
+
+
+def previews(times, rows, start, motion, prob, frames=None):
     """Score the displayed endpoints separately from the full search and accepted changes."""
     crop = AdaptiveCrop()
     tracker = PreviewTracker(start)
@@ -94,7 +119,11 @@ def previews(times, rows, start, motion, prob):
         faces = measured_faces(row)
         if crop.update_size(faces) != 384:
             raise ValueError("Cached model inputs differ from the live crop. Replay the source video.")
-        tracker.observe(ms, faces, activity, scores)
+        boxes, patches = (), ()
+        if frames is not None:
+            boxes = [f for f in faces if not f.projected]
+            patches = read(boxes, faces, sample(next(frames), boxes))
+        tracker.observe(ms, faces, activity, scores, boxes, patches)
         for key, layout in (("supported", tracker.search.anchor), ("preview", tracker.preview.state)):
             states, updates = outputs[key]
             states.append(layout)
@@ -104,7 +133,7 @@ def previews(times, rows, start, motion, prob):
     return {k: (np.stack(v), updates) for k, (v, updates) in outputs.items()}
 
 
-def compare(root, grids, keys, model, activity, device, batch=False, preview=False):
+def compare(root, grids, keys, model, activity, device, batch=False, preview=False, captures=None):
     modes = (("identity", "wide", "partial", "rapid", "combined") if batch else
              ("baseline", "timing", "direction", "identity"))
     if preview:
@@ -119,7 +148,15 @@ def compare(root, grids, keys, model, activity, device, batch=False, preview=Fal
                 raise ValueError("Mismatched measurements")
             start = data["states"][0]
         if preview:
-            displays = previews(times, rows, start, motion, prob)
+            if captures is None:
+                displays = previews(times, rows, start, motion, prob)
+            else:
+                clip, = captures.glob(key+"*/video.mp4")
+                frames = video_frames(clip, digest, rows)
+                try:
+                    displays = previews(times, rows, start, motion, prob, frames)
+                finally:
+                    frames.close()
             observations = None
         else:
             observations = [evidence(measured_faces(r)) for r in rows]
@@ -154,6 +191,9 @@ if __name__ == "__main__":
     group.add_argument("--preview", action="store_true", help="Compare accepted and previewed layouts")
     group.add_argument("--batch", action="store_true", help="Compare partial and rapid modes separately and together")
     parser.add_argument("--split", choices=("dev", "test", "fresh", "bursts"), default="dev")
+    parser.add_argument("--captures", type=Path, help="Read sticker patches from the original public videos")
     args = parser.parse_args()
+    if args.captures and not args.preview:
+        parser.error("--captures requires --preview")
     keys = dict(dev=DEV, test=TEST, fresh=FRESH, bursts=BURSTS)[args.split]
-    compare(args.root, args.grids, keys, args.model, args.activity, args.device, args.batch, args.preview)
+    compare(args.root, args.grids, keys, args.model, args.activity, args.device, args.batch, args.preview, args.captures)

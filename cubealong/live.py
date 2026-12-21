@@ -12,6 +12,7 @@ from .model_view import CubeView
 from .preview import GripCandidates, PreviewTracker
 from .recovery import TurnGate
 from .rigid import outlines
+from .surface import read, sample
 from .teacher import thumbnail
 from .tracking import initial_state
 
@@ -115,10 +116,12 @@ class LiveRecovery(PreviewTracker):
         times, frames = zip(*self.frames)
         activity, prob = self.models(np.asarray(times), np.stack(frames))
         before = self.preview.changes
-        faces = green_edges(image, faces)
         self.boxes = outlines(detections)
-        pose, fits, views, patterns, update = self.observe(ms, faces, activity, prob, self.boxes)
-        self.grips.follow(self.view, ms, pose, fits, faces, self.body)
+        boxes = self.boxes or [f for f in faces if not f.projected]
+        patches = read(boxes, faces, sample(image, boxes))
+        faces = green_edges(image, faces)
+        pose, fits, views, patterns, update = self.observe(ms, faces, activity, prob, self.boxes, patches)
+        self.grips.follow(self.view, ms, pose, fits, faces, self.body, self.surface)
         if update is not None:
             self.changes += 1
             self.revisions += int(self.search.revised)
@@ -126,8 +129,12 @@ class LiveRecovery(PreviewTracker):
         changed = before != self.preview.changes
         # A carried roll can locate motion, never confirm a sticker.
         motion_fits = [self.body.fit] if self.body.index is not None else fits
-        outer = self.motion.step(ms, image, pose, motion_fits, reset=changed)
-        middle = self.slice_motion.step(ms, image, pose, motion_fits, reset=changed)
+        motion_pose = pose
+        if (len(motion_fits) != 1 and self.surface.direct == ms
+                and self.surface.last == ms and np.count_nonzero(self.surface.row) >= 10):
+            motion_pose, motion_fits = self.surface.pose, [self.surface.fit]
+        outer = self.motion.step(ms, image, motion_pose, motion_fits, reset=changed)
+        middle = self.slice_motion.step(ms, image, motion_pose, motion_fits, reset=changed)
         if not len(views):
             status = "partial" if patterns else "lost"
         elif len(views) > 1 or self.view.seen != ms:
@@ -140,11 +147,16 @@ class LiveRecovery(PreviewTracker):
             status = "consistent"
         self.layer = self.preview_motion(ms, status, outer, middle)
         source = self.grips.source if self.view.seen == ms else "held"
+        options = 0 if self.grips.angles is None else len(self.grips.angles)
+        if source in ("surface", "continued"):
+            options = self.surface.options
+            if status == "lost" and np.count_nonzero(self.surface.row) >= 3:
+                status = "partial"
         return dict(grip_source=source, status=status, updated=update is not None, revised=self.search.revised,
                     changes=self.changes, revisions=self.revisions,
                     mode="combined" if self.search.rapid else "partial",
                     crop=self.crop.size, margin=round(self.margin, 3),
-                    grip_options=0 if self.grips.angles is None else len(self.grips.angles),
+                    grip_options=options,
                     partial_grip=self.view.partial,
                     grip_age_ms=ms-self.view.seen if self.view.seen is not None else None,
                     preview_changes=self.preview.changes, reason=self.preview.reason,
@@ -161,7 +173,7 @@ class LiveRecovery(PreviewTracker):
         previous, self.last_outer = self.last_outer, None
         if status == "consistent" or self.view.seen is None or ms-self.view.seen > 180:
             return None
-        if not outer:
+        if not outer or len(self.motion.support) < 3:
             return middle
         age = ms-self.motion.started
         same = previous and outer[0] == previous[0]
@@ -171,6 +183,6 @@ class LiveRecovery(PreviewTracker):
         # A large one-frame jump is more likely a bad flow match. Require
         # another sample unless motion is already building over several frames.
         sustained = status == "partial" and self.motion.growing >= 4
-        early = ((self.suppressed != self.motion.started or sustained) and len(self.motion.support) >= 3
+        early = ((self.suppressed != self.motion.started or sustained)
                  and age <= 150 and (age > 0 or outer[1] < .26))
         return middle or (outer if same or early else None)

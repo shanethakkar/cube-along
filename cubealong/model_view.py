@@ -104,7 +104,9 @@ def render(state, basis, move=None, progress=0., size=340):
     depth = camera[:, :, 2].mean(axis=1)
     scale = size*2
     xy = np.rint(scale*(.5+camera[:, :, :2]*[.187, -.187])).astype(np.int32)
-    canvas = np.full((scale, scale, 3), (20, 30, 48), np.uint8)
+    # Fill the supersampled RGB buffer in one native drawing operation.
+    canvas = np.empty((scale, scale, 3), np.uint8)
+    cv2.rectangle(canvas, (0, 0), (scale-1, scale-1), (20, 30, 48), cv2.FILLED)
     for i in np.argsort(depth):
         if facing[i] <= .001:
             continue

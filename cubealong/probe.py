@@ -6,6 +6,7 @@ from pathlib import Path
 from time import monotonic
 
 import cv2
+import numpy as np
 from PIL import Image, ImageDraw
 
 from .bridge import GridMemory
@@ -77,7 +78,7 @@ def preview(image, faces, suspect=(), guides=()):
                          outline=BG if color in COLORS else TEXT, width=2)
     for x, y in suspect:
         draw.ellipse((x-12, y-12, x+12, y+12), outline=AMBER, width=3)
-    return picture.resize((342, 608), Image.Resampling.BILINEAR)
+    return Image.fromarray(cv2.resize(np.asarray(picture), (342, 608), interpolation=cv2.INTER_LINEAR))
 
 
 def visibility(sample, grids):
@@ -278,7 +279,7 @@ class Window:
         self.scan = self.palette = None
         mode = "State estimation" if estimate else "Experimental tracking" if temporal else "Webcam check"
         if models is not None:
-            mode = "Motion comparison"
+            mode = "Surface comparison"
         root.title(f"CubeAlong  /  {mode}")
         root.configure(bg=BG)
         root.resizable(False, False)
@@ -301,7 +302,7 @@ class Window:
             widget.pack(fill="x", pady=(6, 8))
             return widget
 
-        label("CUBEALONG    /    "+("MOTION COMPARISON" if models is not None else "CAMERA CHECK"),
+        label("CUBEALONG    /    "+("SURFACE COMPARISON" if models is not None else "CAMERA CHECK"),
               12, MINT, True)
         self.status = label("Camera off", 23, TEXT, True)
         if rotate:
