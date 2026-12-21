@@ -1,10 +1,11 @@
 """Keep competing two-turn histories separate from confirmed changes."""
 
 from collections import deque
+from typing import NamedTuple
 
 import numpy as np
 
-from .tracking import ACTIONS, PERMUTATIONS
+from .tracking import ACTIONS, CANONICAL, PERMUTATIONS
 
 
 class TurnPair:
@@ -100,3 +101,76 @@ class HiddenTurn:
         agrees = np.all(alternatives[:, observed] == states[move, observed], axis=1)
         if agrees.any():
             return np.vstack([states[move], alternatives[agrees]])
+
+
+class TurnReading(NamedTuple):
+    ms: int
+    move: int
+    single: bool
+    direct: bool
+    costs: np.ndarray
+    colors: np.ndarray
+
+
+class TurnConsensus:
+    """Check a single change against every grip allowed by the measured centers."""
+
+    def __init__(self):
+        self.rows = deque()
+
+    def observe(self, ms, pose, fits, state, hidden):
+        while self.rows and ms-self.rows[0].ms > 400:
+            self.rows.popleft()
+        if pose is None or not len(fits) or any(face.projected for face in pose.faces):
+            return
+        single = len(pose.faces) == 1
+        if np.count_nonzero(pose.colors) < (7 if single else 9):
+            return
+
+        # Minimize over rolls separately for staying put and for each turn.
+        # A regrip that explains all the stickers always wins.
+        colors = pose.colors[CANONICAL[fits]]
+        states = state[PERMUTATIONS]
+        errors = ((colors[:, None] != 0) & (colors[:, None] != states)).sum(axis=2)
+        costs = errors.min(axis=0)
+        if not costs[0]:
+            self.rows.clear()
+            return
+        move = int(costs.argmin())
+        if costs[move] > 1 or costs[0]-costs[move] < 3 or (costs == costs[move]).sum() != 1:
+            return
+
+        if single:
+            # A changed strip disappearing can identify an undo even when
+            # the roll is unknown. All rolls must agree on a uniform face.
+            if np.unique(pose.colors[pose.colors != 0]).size != 1 or errors[:, move].any():
+                return
+        elif (errors[:, move] == costs[move]).sum() != 1:
+            return
+        reading = colors[errors[:, move].argmin()]
+        if self.rows and (self.rows[-1].move, self.rows[-1].single) != (move, single):
+            self.rows.clear()
+        self.rows.append(TurnReading(ms, move, single, len(fits) == 1, costs, reading))
+        if len(self.rows) < 4 or ms-self.rows[0].ms < 120:
+            return
+
+        direct = sum(row.direct for row in self.rows)
+        # A disputed sticker needs corroboration from multiple views with
+        # two measured centers. Also demand a lead over the closest rival.
+        costs = np.sum([row.costs for row in self.rows], axis=0)
+        if costs[move] and direct < 3:
+            return
+        if np.delete(costs, move).min()-costs[move] < 6:
+            return
+        seen = np.sum([row.colors == states[move] for row in self.rows], axis=0) >= 3
+        changed = seen & (state != states[move])
+        if changed.sum() < 3:
+            return
+        if not direct and not single and np.unique(states[move, changed]).size < 2:
+            return
+        if hidden.possible.any():
+            # An inferred grip cannot rule out an earlier concealed turn.
+            if direct != len(self.rows) or hidden.alternatives(
+                    states, move, [np.where(seen, states[move], 0)]) is not None:
+                return
+        return [ACTIONS[move]], states[move].copy()

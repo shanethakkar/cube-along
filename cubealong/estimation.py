@@ -8,6 +8,7 @@ import numpy as np
 from .grips import GripCandidates
 from .paths import PathEvidence
 from .pose import CENTER, POINTS, ROTATIONS, SLOTS
+from .sequence import TurnConsensus
 from .settled import center_fits, reveal_pair
 from .stream import SequenceEvidence
 from .temporal import TemporalTracker, color_scores
@@ -189,8 +190,9 @@ class LayoutSearch:
 class StateTracker(TemporalTracker):
     """Keep turn evidence and estimated endpoints as separate outputs."""
 
-    def __init__(self, scan=None, *, paths=True):
+    def __init__(self, scan=None, *, paths=True, practice=False):
         super().__init__(scan)
+        self.consensus = TurnConsensus() if practice else None
         self.orientation = GripMemory()
         self.grips = GripCandidates()
         self.stream = SequenceEvidence(scan)
@@ -282,6 +284,8 @@ class StateTracker(TemporalTracker):
             if self.search.candidates is not None and sample["decision"] == "uncertain":
                 rivals = self.search.candidates
                 sample["reveal"] = reveal_pair(pose, rivals, np.ones(len(rivals), bool))
+        if self.consensus is not None:
+            self.check_consensus(ms, sample, before, direct)
         if (self.preview_ms is None or ms-self.preview_ms > 350
                 or sample["decision"] == "rescan"):
             self.estimate = self.state
@@ -292,3 +296,23 @@ class StateTracker(TemporalTracker):
                             "tracked" if sample["decision"] == "ready" else "holding")
         sample["history_gap"] = self.gap_index is not None
         return sample
+
+    def check_consensus(self, ms, sample, before, direct):
+        """Only fill a gap left by the existing turn and layout checks."""
+        if not self.locked or sample["decision"] == "rescan" or self.state is not before:
+            self.consensus.rows.clear()
+            return
+        result = self.consensus.observe(ms, *self.observation, self.state, self.hidden)
+        if not result:
+            return
+        self.commit(sample, *result)
+        if self.state is before:  # A competing sequence vetoed this turn.
+            return
+        self.consensus.rows.clear()
+        self.search.reset(ms, before)
+        self.preview_ms = None
+        sample["consensus"] = True
+        for key in ("suspect", "hidden", "ambiguous", "reveal"):
+            sample.pop(key, None)
+        if not direct:
+            sample.update(status="uncertain", decision="uncertain")

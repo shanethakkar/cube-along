@@ -48,13 +48,13 @@ Click **Review video** after a completed run or reopen its directory below. The 
 .venv/bin/python -m cubealong.baseline --source settled
 ```
 
-Collect ten complete trials across several lighting conditions and grips. Every fifth completed run is reserved in `holdout`, assigned before capture. Review those clips the same way and leave them out of tuning. The default score reads only development sessions. Use `--split holdout` for a final evaluation after fixing the tracker and thresholds. These clips share a person and camera, so a separate setup is still needed to test generalization.
+For a future test on new footage, aim for ten complete trials across several lighting conditions and grips. Existing recordings can also be scored using the replay check below. Every fifth completed run is reserved in `holdout`, assigned before capture. Review those clips the same way and leave them out of tuning. The default score reads only development sessions. Use `--split holdout` for a final evaluation after fixing the tracker and thresholds. These clips share a person and camera, so a separate setup is still needed to test generalization.
 
 - **Exact turn rate** counts one confirmation matching the reviewed face and direction, from onset through the rest of that interval. Two quarters fail a half-turn check. Earlier, extra or different commits count as incorrect. No commit is a miss. Unclear and unreviewed intervals are reported separately.
 - **Mistakes** include false moves on holds and regrips, plus how often a mismatch with the request was followed correctly or the requested move was reported. Center codes are fixed in the log even when the on-screen letters change with the grip.
 - **Timing** reports confirmation frame time minus reviewed settle time on exact turns. Negative values mean the confirmation came before settling. This excludes exposure, processing and display delay. Frame rate, processing through the 3D update, gaps, fresh poses and stale poses over 300 ms describe the original run.
 - **Jitter** estimates frame-to-frame rotation in degrees on successive fresh poses during reviewed holds. Grid jitter compares nearest sticker dots on matching measured centers after subtracting translation. Both can include hand movement. Check pair counts and stale frames alongside these values.
-- **Replay** uses the original confirmed events by default. The state and settled options rerun recognition continuously from the logged measurements and motion, starting solved. Live timing and jitter metrics still refer to the original recording. A changed detector needs a separate video replay or new capture.
+- **Replay** uses the original confirmed events by default. The state option reruns the current practice tracker and the settled option reruns the original slow-turn tracker. Both run continuously from the logged measurements and motion, starting solved. Live timing and jitter metrics still refer to the original recording. A changed detector needs a separate video replay or new capture.
 
 ### Replay reviewed recordings
 
@@ -82,7 +82,9 @@ for source in settled temporal state matched practice; do
 done
 ```
 
-Recognition runs continuously through unlabeled time. Each scored turn window starts just before visible motion and ends before the next action. A match requires exactly one confirmation of the right center and direction. Holds and whole-cube regrips count false confirmations separately. Unclear intervals and gaps are excluded, and their confirmations are reported as unscored. `matched` reads the wider sticker patches on existing measured outlines. `practice` also uses available detector outlines for faces the original reader skipped. Both use the same state tracker. Add `--split reserved` after freezing changes.
+Recognition runs continuously through unlabeled time. Each scored turn window starts just before visible motion and ends before the next action. A match requires exactly one confirmation of the right center and direction. Holds and whole-cube regrips count false confirmations separately. Unclear intervals and gaps are excluded, and their confirmations are reported as unscored. `matched` reads the wider sticker patches on existing measured outlines. `practice` uses available detector outlines for faces the original reader skipped. It checks for repeated evidence of a single turn when the state tracker has yet to confirm a change. Add `--split reserved` after freezing changes.
+
+The extra check compares staying still and 18 legal moves across every grip consistent with the visible centers. It needs four supporting frames over at least 120 ms and three distinct changed stickers seen repeatedly. If a regrip explains the reading, the check clears its evidence. When one face remains, only a uniform reading explained by the same turn under every roll can qualify. A confirmed turn can coexist with an uncertain viewing angle. The app still asks for two centers to reestablish the grip.
 
 On nine local recordings, six were used for development and three reserved for this comparison. The latter had been used in earlier work. The review covered about 792 of 1,164 seconds. Timing is approximate and the labels are visual estimates. Two early logs needed reconstructed measurements. One dim recording used detector outlines regenerated with a reconstructed white reference.
 
@@ -91,10 +93,13 @@ On nine local recordings, six were used for development and three reserved for t
 | Settled | 45 | 20 | 17 | 1 |
 | Temporal | 54 | 23 | 20 | 2 |
 | Original state | 53 | 28 | 22 | 3 |
-| State with wider patches on measured faces | 66 | 37 | 31 | 3 |
-| Practice including available outlines | 75 | 37 | 31 | 3 |
+| State with current reader on measured faces | 68 | 37 | 31 | 3 |
+| Previous practice (commit `bbcf3e5`) | 75 | 37 | 31 | 3 |
+| Current practice | 82 | 37 | 31 | 3 |
 
-Practice missed ten reserved turns. All three reserved false moves occurred during regrips. It reported 22 moves outside scored intervals, up from 16. No accuracy is assigned to those moves. Half turns reported as two quarters fail this test. The timing column uses the confirmation frame relative to the reviewed settle time. It does not measure camera or screen latency.
+Across all nine sessions, exact matches increased from 112 to 119 of 159. Six of the seven additional matches occurred in one development video. Incorrect turn windows dropped from six to two and misses from 41 to 38. Both practice versions made six false confirmations during the 55 holds and regrips. Confirmations by 500 ms rose from 98 to 104. The 90th percentile delay among correct turns increased from about 645 to 667 ms.
+
+Practice missed ten reserved turns. All three reserved false moves occurred during regrips. Both practice versions reported 22 moves outside the reserved scored intervals, compared with 16 for the original state tracker. No accuracy is assigned to those moves. Half turns reported as two quarters fail this test. The timing column uses the confirmation frame relative to the reviewed settle time. It does not measure camera or screen latency.
 
 ## Check a webcam locally
 
@@ -412,9 +417,14 @@ To compare sticker colors independently of turn recognition, run the following a
 ```bash
 PYTHONPATH=. .venv/bin/python tests/check_sticker_reads.py "$study/data" "$study/grids" --split dev
 PYTHONPATH=. .venv/bin/python tests/check_sticker_reads.py "$study/data" "$study/grids" --split test
+PYTHONPATH=. .venv/bin/python tests/check_sticker_reads.py "$study/data" "$study/grids" --split test --turns
 ```
 
-Across the four public test solves, the practice reader matched 10,014 of 15,795 sampled cells, left 5,282 blank and disagreed on 499. The original matched 9,425, left 5,974 blank and disagreed on 396. Wider sampling recovered colors at the cost of extra errors. Its use for turn confirmation is limited to the solved-start practice check. The standard probe and public solve decoder retain their original readers.
+Across the four public test solves, the practice reader matched 10,016 of 15,795 sampled cells, left 5,280 blank and disagreed on 499. The original matched 9,425, left 5,974 blank and disagreed on 396. Wider sampling recovered colors at the cost of extra errors. Its use for turn confirmation is limited to the solved-start practice check. The standard probe and public solve decoder retain their original readers.
+
+The `--turns` check selects sensor events at least 400 ms from neighboring events and video boundaries. It starts both trackers with the pre-turn layout and the same sticker readings, then replays 350 ms before and after the event. A match requires exactly one confirmation that produces the sensor's ending layout. This short test isolates turn recognition. It resets between trials and omits motion cues.
+
+Across four public test solves, 93 turns qualified. Both versions established a grip in 53 trials. Enabling the additional practice check increased exact matches from 21 to 23 and reduced misses from 72 to 70. Neither confirmed an incorrect turn in these windows.
 
 The training commands use [Cubed Data V1](https://huggingface.co/datasets/cubed-core/cubed-data-v1), © 2026 [Manas](https://github.com/KingBobJoeIV). The resized public crops, derived annotations and aligned sequences are adaptations under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). Keep the attribution, source, license and a description of changes with shared adaptations. The training scripts and reports do not publish any recordings or weights.
 

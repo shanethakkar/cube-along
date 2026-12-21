@@ -2,6 +2,7 @@
 
 import argparse
 from collections import Counter
+from functools import partial
 import json
 from pathlib import Path
 
@@ -19,7 +20,7 @@ from cubealong.temporal import TemporalTracker
 from cubealong.tracking import measured_faces
 
 TRACKERS = {"settled": SettledTracker, "temporal": TemporalTracker, "state": StateTracker,
-            "matched": StateTracker, "practice": StateTracker}
+            "matched": StateTracker, "practice": partial(StateTracker, practice=True)}
 
 
 def replay(rows, video, source, cool=False):

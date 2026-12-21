@@ -2,6 +2,7 @@
 
 import argparse
 from collections import Counter
+from functools import partial
 import json
 
 import numpy as np
@@ -17,7 +18,8 @@ from .tracking import measured_faces
 
 def events(rows, source):
     """Run continuously across clip boundaries and extract new confirmed turns."""
-    tracker = {"live": None, "state": StateTracker, "settled": SettledTracker}[source]
+    tracker = {"live": None, "state": partial(StateTracker, practice=True),
+               "settled": SettledTracker}[source]
     if tracker:
         tracker = tracker()
     previous = []

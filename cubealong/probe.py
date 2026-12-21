@@ -142,9 +142,9 @@ def guidance(sample):
 class Probe:
     """Timestamp observations in milliseconds so dropped frames count as gaps."""
 
-    def __init__(self, scan=None, *, temporal=False, estimate=False):
-        tracker = StateTracker if estimate else TemporalTracker if temporal else SettledTracker
-        self.tracker = tracker(scan)
+    def __init__(self, scan=None, *, temporal=False, estimate=False, practice=False):
+        tracker = TemporalTracker if temporal else SettledTracker
+        self.tracker = StateTracker(scan, practice=practice) if estimate else tracker(scan)
         self.motion = Motion()
         self.layer_motion = LayerMotion() if estimate else None
         self.was_clear = False
@@ -258,6 +258,8 @@ class Probe:
 
 
 class Window:
+    practice = False
+
     def __init__(self, root, reader, device, *, guided=False, rotate=False, baseline=False,
                  temporal=False, estimate=False, predict=False, models=None, rapid=True):
         import tkinter as tk
@@ -433,7 +435,8 @@ class Window:
             if self.scan.palette is None:
                 return
             start = None if isinstance(self.scan, RotationScan) else self.scan.scan
-            self.probe = Probe(start, temporal=self.temporal, estimate=self.estimate)
+            self.probe = Probe(start, temporal=self.temporal, estimate=self.estimate,
+                               practice=self.practice)
             self.table = detector_table(self.scan.palette.white)
             if self.models is not None:
                 from .live import LiveRecovery

@@ -74,6 +74,8 @@ def check_view(image, faces):
 
 
 class PracticeWindow(Window):
+    practice = True
+
     def __init__(self, root, reader, device):
         super().__init__(root, reader, device, rotate=True, estimate=True)
         root.title("CubeAlong  /  Turn and pause")

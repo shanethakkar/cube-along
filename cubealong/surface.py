@@ -113,6 +113,12 @@ def practice_colors(stickers, original, h, s, v, cool):
         for color in "FBDL":
             if (values == color).sum() < 2:
                 values[(values == color) & (prior == "?")] = "?"
+    # A hand can cover every other red sticker. Require a saturated
+    # majority in the center itself, well away from the orange boundary.
+    if values[4] == "?":
+        deep_red = ((h[4] >= 170) | (h[4] <= 1)) & (s[4] > 195) & (v[4] > 88)
+        if deep_red.sum() >= 15:
+            values[4] = "R"
     return "".join(values)
 
 
