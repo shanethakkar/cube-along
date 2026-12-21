@@ -191,11 +191,25 @@ class CubeView:
         self.update(ms, rotation, [])
         return True
 
-    def follow(self, ms, pose, fits, moves, *, continued=None):
+    def follow(self, ms, pose, fits, moves, *, continued=None, tracks=None):
         """Carry the display through a partial view without changing the move search."""
         rotation, self.partial = self._read_grip(ms, pose, fits)
         if continued is not None:
             rotation, self.partial = continued, True
+        if tracks is not None and self.seen is not None and ms-self.seen <= 250:
+            # Two measured planes still supply tilt when a center is hidden.
+            # With just one matched outline keep the old tilt and follow roll.
+            planes = tracks.partial
+            if planes is not None and np.trace(planes @ self.rotation.T) > 2.8:
+                self.partial = True
+                self.outlines = tracks.outlines
+                self.roll_target = self.rotation if np.trace(planes @ self.rotation.T) > 2.99 else planes
+                self.update(ms, self.roll_target, moves, damp_noise=True)
+                return
+            if rotation is None and tracks.outlines and len(fits) != 1:
+                self.partial = True
+                self.update(ms, self._partial_roll(tracks.outlines), moves, damp_noise=True)
+                return
         if rotation is not None:
             outlines = {pose.colors[slots[4]]: f.corners-f.corners.mean(axis=0)
                         for f, slots in zip(pose.faces, pose.cells)
@@ -219,12 +233,12 @@ class CubeView:
                     rotation = None
             else:
                 self.jump = None
-        self.update(ms, rotation, moves)
+        self.update(ms, rotation, moves, damp_noise=tracks is not None)
         if rotation is not None and not self.partial:
             self.outlines = outlines
             self.roll_target = self.rotation
 
-    def update(self, ms, rotation, moves):
+    def update(self, ms, rotation, moves, *, damp_noise=False):
         if rotation is not None:
             if self.seen is None or ms-self.seen > 350:
                 self.rotation = rotation
@@ -234,8 +248,11 @@ class CubeView:
                 # Smooth on the rotation group. Follow a deliberate regrip
                 # faster than a few degrees of detector noise during a hold.
                 angle = np.linalg.norm(delta)
-                if angle > .045:
-                    speed = np.clip((angle-.045)/.23, 0, 1)
+                tolerance = .07 if damp_noise else .045
+                if angle > tolerance:
+                    speed = np.clip((angle-tolerance)/(.275-tolerance), 0, 1)
+                    if damp_noise:
+                        speed *= speed
                     dt = np.clip(ms-self.seen, 10, 85)
                     gain = 1 - np.exp(-dt/(240-195*speed))
                     self.rotation = cv2.Rodrigues(gain*delta)[0] @ self.rotation

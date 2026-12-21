@@ -29,6 +29,7 @@ Install the tracking dependencies and face model above, Tk with ImageTk, and FFm
 ```bash
 .venv/bin/python -m cubealong.practice --device 0
 .venv/bin/python -m unittest discover -s tests -p 'test_practice.py'
+.venv/bin/python -m unittest discover -s tests -p 'test_strips.py'
 ```
 
 1. Put a light in front of you. Click **Start camera**. The app requests 1920 × 1080 MJPEG at 30 fps and shows the delivered size during framing. Only the central 432 × 768 pixels are used. Smaller sources are cropped and resized.
@@ -84,7 +85,11 @@ done
 
 Recognition runs continuously through unlabeled time. Each scored turn window starts just before visible motion and ends before the next action. A match requires exactly one confirmation of the right center and direction. Holds and whole-cube regrips count false confirmations separately. Unclear intervals and gaps are excluded, and their confirmations are reported as unscored. `matched` reads the wider sticker patches on existing measured outlines. `practice` uses available detector outlines for faces the original reader skipped. It checks for repeated evidence of a single turn when the state tracker has yet to confirm a change. Add `--split reserved` after freezing changes.
 
-The extra check compares staying still and 18 legal moves across every grip consistent with the visible centers. It needs four supporting frames over at least 120 ms and three distinct changed stickers seen repeatedly. If a regrip explains the reading, the check clears its evidence. When one face remains, only a uniform reading explained by the same turn under every roll can qualify. A confirmed turn can coexist with an uncertain viewing angle. The app still asks for two centers to reestablish the grip.
+The color check compares staying still and 18 legal moves across every grip consistent with the visible centers. It needs four supporting frames over at least 120 ms and three distinct changed stickers seen repeatedly. If a regrip explains the reading, the check clears its evidence. When one face remains, this check accepts only a uniform reading explained by the same turn under every roll.
+
+Practice also follows sticker positions from a recent two-center grip. It matches the measured face corners between frames, even when the detector changes which corner comes first. Two measured planes can continue the tilt with one covered center. A single matched outline can continue roll. The 3D view marks these views as partial. The sticker reference expires after a gap of 300 ms or 3.5 seconds without a direct grip.
+
+A row or column sliding relative to the rest of the grid can support a quarter turn. At least two positions on that strip must match the previous layout before the slide and show changed colors repeatedly afterward. Three readings spanning at least 80 ms must each distinguish that turn from staying still and every other single turn in the tracked grip. A moving finger or an outline alone cannot supply the colors. Practice video replay recomputes optical flow on the same grids used for recognition. A recorded practice trial already stores this motion for `cubealong.baseline --source state`.
 
 On nine local recordings, six were used for development and three reserved for this comparison. The latter had been used in earlier work. The review covered about 792 of 1,164 seconds. Timing is approximate and the labels are visual estimates. Two early logs needed reconstructed measurements. One dim recording used detector outlines regenerated with a reconstructed white reference.
 
@@ -94,12 +99,14 @@ On nine local recordings, six were used for development and three reserved for t
 | Temporal | 54 | 23 | 20 | 2 |
 | Original state | 53 | 28 | 22 | 3 |
 | State with current reader on measured faces | 68 | 37 | 31 | 3 |
-| Previous practice (commit `bbcf3e5`) | 75 | 37 | 31 | 3 |
-| Current practice | 82 | 37 | 31 | 3 |
+| Previous practice (commit `5d84d00`) | 82 | 37 | 31 | 3 |
+| Practice with sticker tracking | 94 | 37 | 31 | 4 |
 
-Across all nine sessions, exact matches increased from 112 to 119 of 159. Six of the seven additional matches occurred in one development video. Incorrect turn windows dropped from six to two and misses from 41 to 38. Both practice versions made six false confirmations during the 55 holds and regrips. Confirmations by 500 ms rose from 98 to 104. The 90th percentile delay among correct turns increased from about 645 to 667 ms.
+Across the same 159 labeled turn windows, exact matches increased from 119 to 131 and misses fell from 38 to 25. Incorrect windows rose from two to three. In one four-turn sequence the new tracker caught two quarters and then reported a half turn after missing the next quarter. Exact matches by 500 ms increased from 104 to 117. The 90th percentile delay among correct turns fell from 667 to 544 ms. These times compare confirmation frames with approximate visual settle times. They exclude camera and screen latency.
 
-Practice missed ten reserved turns. All three reserved false moves occurred during regrips. Both practice versions reported 22 moves outside the reserved scored intervals, compared with 16 for the original state tracker. No accuracy is assigned to those moves. Half turns reported as two quarters fail this test. The timing column uses the confirmation frame relative to the reviewed settle time. It does not measure camera or screen latency.
+All twelve additional matches came from five development recordings. The reserved recordings still had ten misses. Across all nine recordings false confirmations during the 28 labeled holds fell from two to zero. Those in the 27 labeled regrips rose from four to five. The new version reported 91 moves outside scored intervals, up from 89.
+
+A second visual review found three turns in two intervals labeled as regrips, including the additional confirmation above. The table retains the original labels. A separate comparison with corrected intervals gave 120 and 134 exact matches out of 162. Those corrections followed inspection of the results and are exploratory.
 
 ## Check a webcam locally
 
@@ -422,9 +429,9 @@ PYTHONPATH=. .venv/bin/python tests/check_sticker_reads.py "$study/data" "$study
 
 Across the four public test solves, the practice reader matched 10,016 of 15,795 sampled cells, left 5,280 blank and disagreed on 499. The original matched 9,425, left 5,974 blank and disagreed on 396. Wider sampling recovered colors at the cost of extra errors. Its use for turn confirmation is limited to the solved-start practice check. The standard probe and public solve decoder retain their original readers.
 
-The `--turns` check selects sensor events at least 400 ms from neighboring events and video boundaries. It starts both trackers with the pre-turn layout and the same sticker readings, then replays 350 ms before and after the event. A match requires exactly one confirmation that produces the sensor's ending layout. This short test isolates turn recognition. It resets between trials and omits motion cues.
+The `--turns` check selects sensor events at least 400 ms from neighboring events and video boundaries. It starts both trackers with the pre-turn layout and the same sticker readings, then replays 350 ms before and after the event. A match requires exactly one confirmation that produces the sensor's ending layout. This short test isolates turn recognition. It resets between trials and supplies the same optical flow to both trackers starting on the second frame.
 
-Across four public test solves, 93 turns qualified. Both versions established a grip in 53 trials. Enabling the additional practice check increased exact matches from 21 to 23 and reduced misses from 72 to 70. Neither confirmed an incorrect turn in these windows.
+Across four public test solves, 93 turns qualified. All three versions established a grip in 53 trials. The state tracker matched 22, the previous practice tracker matched 24 and the current practice tracker matched 26 with 67 misses. None confirmed a wrong turn. For the previous practice result, use the current checker with the tracker from commit `5d84d00` so all versions receive the same motion cues.
 
 The training commands use [Cubed Data V1](https://huggingface.co/datasets/cubed-core/cubed-data-v1), © 2026 [Manas](https://github.com/KingBobJoeIV). The resized public crops, derived annotations and aligned sequences are adaptations under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). Keep the attribution, source, license and a description of changes with shared adaptations. The training scripts and reports do not publish any recordings or weights.
 

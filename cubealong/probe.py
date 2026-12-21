@@ -192,17 +192,18 @@ class Probe:
             self.covered = False
             self.last_ready = None
         # Keep display smoothing and relative notation out of recognition.
-        continued = None
+        continued = tracks = None
         if isinstance(self.tracker, StateTracker):
             if sample.get("recovered_layout"):
                 self.state = self.model.state = sticker_map(self.tracker.state)
                 self.model.animation.clear()
                 self.last_ready = None
+            tracks = self.tracker.tracks
             if sample["grip"] == "continued":
                 continued = self.tracker.orientation.rotation
             self.model.preview = (sticker_map(self.tracker.estimate)
                                   if sample["layout"] == "likely" else None)
-        self.model.follow(ms, *self.tracker.observation, self.moves, continued=continued)
+        self.model.follow(ms, *self.tracker.observation, self.moves, continued=continued, tracks=tracks)
         # A clear, unchanged sticker layout vetoes motion from a regrip.
         recent = self.model.seen is not None and ms-self.model.seen <= 300
         # A single uncertain direct reading between clear frames is often

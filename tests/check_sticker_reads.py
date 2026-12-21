@@ -10,6 +10,7 @@ import cv2
 import numpy as np
 
 from cubealong.estimation import StateTracker
+from cubealong.motion import Motion
 from cubealong.pose import SLOTS
 from cubealong.review import letterbox
 from cubealong.settled import FACE_CELLS, observation
@@ -19,7 +20,7 @@ from cubealong.tracking import ACTIONS, PERMUTATIONS, load_grids, measured_faces
 from cubealong.vision import FACES
 
 
-def isolated(times, events, states, frames):
+def isolated(times, events, states, frames, flows=None):
     """Compare confirmations with the same known starting layout and measured faces."""
     counts = Counter()
     gaps = np.diff(np.r_[times[0], events, times[-1]])
@@ -33,7 +34,8 @@ def isolated(times, events, states, frames):
         for name, practice in (("state", False), ("practice", True)):
             tracker = StateTracker(scan, practice=practice)
             for j in range(lo, hi):
-                tracker.step(times[j]-times[lo], frames[j])
+                flow = flows[j] if flows is not None and j > lo else None
+                tracker.step(times[j]-times[lo], frames[j], flow)
             counts[name+"_locked"] += int(tracker.locked)
             # The actual move and ending state are only used after replay.
             moves = tracker.moves
@@ -55,7 +57,8 @@ def compare(clip, grids, sequence, turns=False):
                 or not np.allclose(times, [r["frame"]*1000/header["fps"] for r in rows])):
             raise ValueError("Sensor sequence, grid times and video must match")
     counts = Counter()
-    frames = []
+    frames, flows = [], []
+    motion = Motion()
     video = cv2.VideoCapture(str(clip))
     try:
         frame = -1
@@ -71,7 +74,9 @@ def compare(clip, grids, sequence, turns=False):
             if not ok:
                 raise ValueError("Frame could not be decoded")
             if turns:
-                frames.append(practice_grids(letterbox(image), faces, faces))
+                view = letterbox(image)
+                frames.append(practice_grids(view, faces, faces))
+                flows.append(motion.step(times[i], view, frames[-1]))
                 continue
             _, pose, fits = observation(faces)
             if len(fits) != 1:
@@ -87,7 +92,7 @@ def compare(clip, grids, sequence, turns=False):
     finally:
         video.release()
     if turns:
-        return isolated(times, events, states, frames)
+        return isolated(times, events, states, frames, flows)
     return counts
 
 

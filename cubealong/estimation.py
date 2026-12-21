@@ -11,6 +11,7 @@ from .pose import CENTER, POINTS, ROTATIONS, SLOTS
 from .sequence import TurnConsensus
 from .settled import center_fits, reveal_pair
 from .stream import SequenceEvidence
+from .strips import StickerTracks
 from .temporal import TemporalTracker, color_scores
 from .tracking import CANONICAL, PERMUTATIONS
 from .vision import FACES
@@ -192,6 +193,7 @@ class StateTracker(TemporalTracker):
 
     def __init__(self, scan=None, *, paths=True, practice=False):
         super().__init__(scan)
+        self.tracks = StickerTracks() if practice else None
         self.consensus = TurnConsensus() if practice else None
         self.orientation = GripMemory()
         self.grips = GripCandidates()
@@ -285,7 +287,7 @@ class StateTracker(TemporalTracker):
                 rivals = self.search.candidates
                 sample["reveal"] = reveal_pair(pose, rivals, np.ones(len(rivals), bool))
         if self.consensus is not None:
-            self.check_consensus(ms, sample, before, direct)
+            self.check_consensus(ms, faces, flow, sample, before, direct)
         if (self.preview_ms is None or ms-self.preview_ms > 350
                 or sample["decision"] == "rescan"):
             self.estimate = self.state
@@ -297,21 +299,26 @@ class StateTracker(TemporalTracker):
         sample["history_gap"] = self.gap_index is not None
         return sample
 
-    def check_consensus(self, ms, sample, before, direct):
+    def check_consensus(self, ms, faces, flow, sample, before, direct):
         """Only fill a gap left by the existing turn and layout checks."""
+        slide = self.tracks.observe(ms, faces, flow, *self.observation, direct, self.state, self.hidden)
         if not self.locked or sample["decision"] == "rescan" or self.state is not before:
+            self.tracks.clear()
             self.consensus.rows.clear()
             return
         result = self.consensus.observe(ms, *self.observation, self.state, self.hidden)
-        if not result:
+        if result and slide and result[0] != slide[0]:
             return
-        self.commit(sample, *result)
+        if not (result or slide):
+            return
+        self.commit(sample, *(result or slide))
         if self.state is before:  # A competing sequence vetoed this turn.
             return
         self.consensus.rows.clear()
         self.search.reset(ms, before)
         self.preview_ms = None
-        sample["consensus"] = True
+        self.tracks.clear()
+        sample["consensus" if result else "slide"] = True
         for key in ("suspect", "hidden", "ambiguous", "reveal"):
             sample.pop(key, None)
         if not direct:

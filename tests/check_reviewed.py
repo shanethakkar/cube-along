@@ -13,7 +13,7 @@ from cubealong.baseline import percentile
 from cubealong.estimation import StateTracker
 from cubealong.faces import Face
 from cubealong.geometry import TURNS
-from cubealong.motion import Flow
+from cubealong.motion import Flow, Motion
 from cubealong.settled import SettledTracker
 from cubealong.surface import practice_grids
 from cubealong.temporal import TemporalTracker
@@ -24,8 +24,9 @@ TRACKERS = {"settled": SettledTracker, "temporal": TemporalTracker, "state": Sta
 
 
 def replay(rows, video, source, cool=False):
-    """Use the same measurements and flow across trackers, preserving gaps and regrips."""
+    """Replay continuously, recomputing motion on the primary practice grid."""
     tracker = TRACKERS[source]()
+    motion = Motion() if source == "practice" else None
     cap = None
     commits = []
     try:
@@ -52,7 +53,12 @@ def replay(rows, video, source, cool=False):
                 if source == "practice" and "outlines" in row:
                     boxes = [Face(score, np.float32(points), "?"*9) for score, points in row["outlines"]]
                 faces = practice_grids(image, boxes, faces, cool=cool)
-            flow = Flow(**row["flow"]) if row["flow"] else None
+            # The logged primary grid may differ from the one selected
+            # after re-reading the video. Track that same grid as in practice.
+            if motion:
+                flow = motion.step(ms, image, faces)
+            else:
+                flow = Flow(**row["flow"]) if row["flow"] else None
             count = len(tracker.moves)
             tracker.step(ms, faces, flow)
             commits.extend((ms, move) for move in tracker.moves[count:])
