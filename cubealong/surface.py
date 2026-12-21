@@ -1,4 +1,4 @@
-"""Independent image evidence for reversible previews, never for the move log."""
+"""Sticker sampling and an independent, reversible preview of the cube surface."""
 
 import cv2
 import numpy as np
@@ -22,7 +22,7 @@ def sample(image, boxes):
     return cv2.remap(image, points, None, cv2.INTER_LINEAR).reshape(-1, 9, 25, 3)
 
 
-def read(boxes, faces, patches, *, cool=False):
+def read(boxes, faces, patches, *, cool=False, practice=False):
     """Reject fingers and resolve partial patches against the scanned colors."""
     if not len(patches):
         return []
@@ -47,7 +47,7 @@ def read(boxes, faces, patches, *, cool=False):
     ok = (top[..., -1] >= 9) & (top[..., -2]*2 < top[..., -1])
     ok &= (best != FACES.index("U")) | (top[..., -1] >= 14)
     ok &= (best != FACES.index("B")) | blue
-    result = []
+    result, matched = [], []
     for n, box in enumerate(boxes):
         labels = [FACES[x] if keep else "?" for x, keep in zip(best[n], ok[n])]
         # Require matching corner order. A rotated or projected grid cannot
@@ -55,6 +55,7 @@ def read(boxes, faces, patches, *, cool=False):
         limit = .4*np.linalg.norm(box.corners[0]-box.corners[2])
         original = next((f for f in faces if not f.projected
                          and np.linalg.norm(f.corners-box.corners) < limit), None)
+        matched.append(original)
         if original is not None:
             for i, value in enumerate(original.stickers):
                 if value == "U":
@@ -73,7 +74,52 @@ def read(boxes, faces, patches, *, cool=False):
         result.append(Face(box.confidence, box.corners, "".join(labels)))
     if cool:
         cool_bands(result, h, s, v)
+    if practice:
+        for i, (face, original) in enumerate(zip(result, matched)):
+            cells = slice(9*i, 9*i+9)
+            face.stickers = practice_colors(face.stickers, original, h[cells], s[cells], v[cells], cool)
     return result
+
+
+def practice_colors(stickers, original, h, s, v, cool):
+    """Check the wider samples against the calibrated grid before turn tracking."""
+    values = np.array(list(stickers))
+    prior = np.array(list(original.stickers if original else "?"*9))
+
+    # A neutral sticker may be darker than the absolute white cutoff.
+    # Preserve calibrated white unless the patch looks like a shaded finger.
+    pink = (h >= 135) & (s > 36) & (v < 205)
+    neutral = (pink.sum(1) < 8) & ((s < 96).sum(1) >= 12)
+    values[(prior == "U") & (values == "?") & neutral] = "U"
+
+    # Unwrap red through hue zero. In public sensor-aligned samples the
+    # red fallback frequently mistook orange for red around hues 4–6.
+    hue = (h.astype(np.int16)+40) % 180 - 40
+    warm = (hue >= -12) & (hue <= 21) & (s > 155) & (v > 90)
+    red = (warm & (hue <= 2)).sum(1) >= 11
+    orange = (warm & (hue >= 4)).sum(1) >= 12
+    if not cool:
+        values[(prior == "?") & (values == "R") & ~red] = "?"
+    if (red[4] and orange.sum() >= 2) or (cool and orange.sum() >= 3):
+        values[orange] = "L"
+    if values[4] in "RL" and ((s[4] > 125).sum() < 7 or (values == values[4]).sum() < 2):
+        values[4] = "?"
+    if not cool:
+        # Reflections on a regrip can fake an orange row on a red face.
+        if values[4] == "R" and (values == "L").sum() >= 2 and (hue[4] < 0).sum() < 9:
+            values[values == "L"] = "?"
+        if prior[4] == "?" and (values == values[4]).sum() < 3:
+            values[4] = "?"
+        for color in "FBDL":
+            if (values == color).sum() < 2:
+                values[(values == color) & (prior == "?")] = "?"
+    return "".join(values)
+
+
+def practice_grids(image, boxes, measured, *, cool=False):
+    """Read current outlines only. No past layout or predicted side may supply colors."""
+    current = [box for box in boxes if not box.projected]
+    return read(current, measured, sample(image, current), cool=cool, practice=True)
 
 
 def cool_bands(faces, hue, sat, value):

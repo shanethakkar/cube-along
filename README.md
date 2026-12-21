@@ -56,6 +56,46 @@ Collect ten complete trials across several lighting conditions and grips. Every 
 - **Jitter** estimates frame-to-frame rotation in degrees on successive fresh poses during reviewed holds. Grid jitter compares nearest sticker dots on matching measured centers after subtracting translation. Both can include hand movement. Check pair counts and stale frames alongside these values.
 - **Replay** uses the original confirmed events by default. The state and settled options rerun recognition continuously from the logged measurements and motion, starting solved. Live timing and jitter metrics still refer to the original recording. A changed detector needs a separate video replay or new capture.
 
+### Replay reviewed recordings
+
+To evaluate existing unscripted footage, mark disjoint intervals while viewing the original video without prompts or tracker output. Use a local JSON array of sessions like this one. Times are in milliseconds from the start of the recording. Paths are relative to the manifest. Keep the manifest, videos and logs under `local-data/`.
+
+```json
+[{
+  "video": "trial/camera.mp4",
+  "log": "trial/frames.jsonl",
+  "split": "development",
+  "windows": [
+    {"start_ms": 500, "end_ms": 2500, "action": "hold"},
+    {"start_ms": 2500, "end_ms": 4300, "action": "F'", "settled_ms": 3150},
+    {"start_ms": 4300, "end_ms": 6500, "action": "regrip"},
+    {"start_ms": 6500, "end_ms": 8000, "action": "unclear"}
+  ]
+}]
+```
+
+Use a solved start and one logged observation per line with `frame`, `ms`, `faces` and `flow`. Use `video_frame` to supply an aligned zero-based index if an old log has dropped video frames. A session can specify `"cool": true` when the scanned white indicated cool light. Practice replay optionally accepts `outlines` on each row, a list of measured detector scores paired with their four corner coordinates. Without these it uses the measured face boxes. Reserve sessions with `"split": "reserved"` before comparing results.
+
+```bash
+for source in settled temporal state matched practice; do
+  PYTHONPATH=. .venv/bin/python tests/check_reviewed.py local-data/sessions.json --source "$source"
+done
+```
+
+Recognition runs continuously through unlabeled time. Each scored turn window starts just before visible motion and ends before the next action. A match requires exactly one confirmation of the right center and direction. Holds and whole-cube regrips count false confirmations separately. Unclear intervals and gaps are excluded, and their confirmations are reported as unscored. `matched` reads the wider sticker patches on existing measured outlines. `practice` also uses available detector outlines for faces the original reader skipped. Both use the same state tracker. Add `--split reserved` after freezing changes.
+
+On nine local recordings, six were used for development and three reserved for this comparison. The latter had been used in earlier work. The review covered about 792 of 1,164 seconds. Timing is approximate and the labels are visual estimates. Two early logs needed reconstructed measurements. One dim recording used detector outlines regenerated with a reconstructed white reference.
+
+| Reader and tracker | Development exact / 112 | Reserved exact / 47 | Reserved exact by 500 ms | False moves in 25 reserved holds and regrips |
+|---|---:|---:|---:|---:|
+| Settled | 45 | 20 | 17 | 1 |
+| Temporal | 54 | 23 | 20 | 2 |
+| Original state | 53 | 28 | 22 | 3 |
+| State with wider patches on measured faces | 66 | 37 | 31 | 3 |
+| Practice including available outlines | 75 | 37 | 31 | 3 |
+
+Practice missed ten reserved turns. All three reserved false moves occurred during regrips. It reported 22 moves outside scored intervals, up from 16. No accuracy is assigned to those moves. Half turns reported as two quarters fail this test. The timing column uses the confirmation frame relative to the reviewed settle time. It does not measure camera or screen latency.
+
 ## Check a webcam locally
 
 After installing tracking dependencies and downloading the face model, run the probe on a desktop with Tk and Pillow's ImageTk support. For the CUDA setup below, use `local-data/gpu/bin/python` in place of `.venv/bin/python` and add `--cuda`. The camera stays off until you click **Start camera**. The preview uses the center of the image without mirroring. Use an ordinary 3×3 with the [standard center colors](#starting-from-a-six-face-scan).
@@ -366,6 +406,15 @@ for variant in baseline candidate; do
   .venv/bin/python tests/check_public_windows.py "$study/data" "$study/$variant"
 done
 ```
+
+To compare sticker colors independently of turn recognition, run the following after preparing the public sequences. The check uses the original grip and grid locations on frames at least 160 ms from a sensor event. The sensor layout supplies expected colors after the image has been read. An alignment or pose error can also create disagreements.
+
+```bash
+PYTHONPATH=. .venv/bin/python tests/check_sticker_reads.py "$study/data" "$study/grids" --split dev
+PYTHONPATH=. .venv/bin/python tests/check_sticker_reads.py "$study/data" "$study/grids" --split test
+```
+
+Across the four public test solves, the practice reader matched 10,014 of 15,795 sampled cells, left 5,282 blank and disagreed on 499. The original matched 9,425, left 5,974 blank and disagreed on 396. Wider sampling recovered colors at the cost of extra errors. Its use for turn confirmation is limited to the solved-start practice check. The standard probe and public solve decoder retain their original readers.
 
 The training commands use [Cubed Data V1](https://huggingface.co/datasets/cubed-core/cubed-data-v1), © 2026 [Manas](https://github.com/KingBobJoeIV). The resized public crops, derived annotations and aligned sequences are adaptations under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). Keep the attribution, source, license and a description of changes with shared adaptations. The training scripts and reports do not publish any recordings or weights.
 

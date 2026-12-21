@@ -11,7 +11,9 @@ from .faces import CENTERS, GridReader, read_grids
 from .probe import AMBER, MINT, TEXT, Window, center_view, preview
 from .recording import DIRECTORY, Recording
 from .refine import refine_grids
+from .rigid import outlines
 from .settled import observation
+from .surface import practice_grids
 
 
 @dataclass(frozen=True)
@@ -213,8 +215,12 @@ class PracticeWindow(Window):
                     self.setup_frame(ms, image, faces, frame.shape)
                     if self.capture is None:
                         return
-                if self.recording is not None and not self.process(ms, image, faces, frame.shape[:2]):
-                    return
+                if self.recording is not None:
+                    # Keep the setup gate on the calibrated measurements.
+                    # Once started, also sample detected faces with weak interiors.
+                    faces = practice_grids(image, outlines(detections), faces, cool=self.table is not None)
+                    if not self.process(ms, image, faces, frame.shape[:2]):
+                        return
             self.photo = ImageTk.PhotoImage(preview(image, faces))
             self.video.itemconfigure(self.item, image=self.photo)
             self.timer = self.root.after(1, self.tick)
