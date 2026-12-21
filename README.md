@@ -2,7 +2,7 @@
 
 CubeAlong aims to help a beginner solve an ordinary 3×3 cube with a phone or webcam. The goal is a free tool with a 3D view aligned to the player, a guided solve mode and a learning mode that gradually reduces hints.
 
-Start with the camera-only reconstruction below. Separate tools let you inspect raw color detection against a sensor reference or replay synthetic turns from controlled angles. A [local webcam check](#check-a-webcam-locally) supports guided six-face capture and a turn-and-undo test. Lessons are still ahead. See the [tracker comparison](COMPARISON.md) for optional offline decoders and their limits.
+Start with the [turn-and-pause webcam check](#turn-and-pause). Separate tools let you inspect color detection against a sensor reference or replay synthetic turns from controlled angles. Lessons are still ahead. See the [tracker comparison](COMPARISON.md) for optional offline decoders and their limits.
 
 ## Perspective grids and pose
 
@@ -19,6 +19,42 @@ PYTHONPATH=. .venv/bin/python tests/check_grids.py
 ```
 
 On six previously annotated frames the fitted cells correctly labeled 26/30 sticker points and left four unreadable. Five of six hand points landed outside any readable cell. A cell's majority color can cover an occluding fingertip. This small regression check uses the same recording family as the detector and does not measure generalization.
+
+## Turn and pause
+
+Use this check for beginner tracking work. It runs one state tracker with one player-facing 3D view. The other webcam modes below are diagnostics. Public fast solves remain useful stress tests. Judge changes to beginner tracking on independently reviewed slow turns.
+
+Install the tracking dependencies and face model above, Tk with ImageTk, and FFmpeg with libx264. A regular solved 3×3 with [standard center colors](#starting-from-a-six-face-scan) is enough. Add `--cuda` when using the GPU environment.
+
+```bash
+.venv/bin/python -m cubealong.practice --device 0
+.venv/bin/python -m unittest discover -s tests -p 'test_practice.py'
+```
+
+1. Put a light in front of you. Click **Start camera**. The app requests 1920 × 1080 MJPEG at 30 fps and shows the delivered size during framing. Only the central 432 × 768 pixels are used. Smaller sources are cropped and resized.
+2. Roll the solved cube to show all six colors in any order. Confirm the swatches and click **Check framing**. Point a corner toward the camera, with fingers near the edges. Keep the whole cube inside the box.
+3. Click **Record when ready**. You can cancel while waiting. After a two-second countdown the test starts once two adjacent centers fit together with ten readable stickers, sufficient size and light for 400 ms. The calibration and setup stay in memory.
+4. Follow the timer even if the display falls behind. Hold still, turn red and undo, turn white halfway twice with a pause, regrip without twisting a layer, then deliberately turn green when the lesson asks for red and undo green. Directions are as seen looking straight at the named center. The tracker receives only images, measured grids and timestamps. The prompts never choose or veto moves.
+5. The camera stops after about 46 seconds. **Stop camera** or **Stop recording** ends the test early and leaves a partial clip excluded from evaluation. Video may include a face or surroundings. Silent video, observations, prompts and reviews stay under the ignored `recordings/practice/` directory. Nothing is uploaded.
+
+### Review and score
+
+Click **Review video** after a completed run or reopen its directory below. The reviewer shows the raw crop without cues or predictions. Use the slider and frame buttons. Mark the first moving frame and the first settled frame, then click the actual center and direction. For no turn, select **Still** or **Regrip only**. Mark hidden, multiple or boundary-spanning actions **Unclear / multiple**. Each choice saves immediately in `labels.json`. Use **Previous** to correct it. A prompt alone never supplies a label.
+
+```bash
+.venv/bin/python -m cubealong.review_practice recordings/practice/development/CHECK_FOLDER
+.venv/bin/python -m cubealong.baseline
+.venv/bin/python -m cubealong.baseline --source state
+.venv/bin/python -m cubealong.baseline --source settled
+```
+
+Collect ten complete trials across several lighting conditions and grips. Every fifth completed run is reserved in `holdout`, assigned before capture. Review those clips the same way and leave them out of tuning. The default score reads only development sessions. Use `--split holdout` for a final evaluation after fixing the tracker and thresholds. These clips share a person and camera, so a separate setup is still needed to test generalization.
+
+- **Exact turn rate** counts one confirmation matching the reviewed face and direction, from onset through the rest of that interval. Two quarters fail a half-turn check. Earlier, extra or different commits count as incorrect. No commit is a miss. Unclear and unreviewed intervals are reported separately.
+- **Mistakes** include false moves on holds and regrips, plus how often a mismatch with the request was followed correctly or the requested move was reported. Center codes are fixed in the log even when the on-screen letters change with the grip.
+- **Timing** reports confirmation frame time minus reviewed settle time on exact turns. Negative values mean the confirmation came before settling. This excludes exposure, processing and display delay. Frame rate, processing through the 3D update, gaps, fresh poses and stale poses over 300 ms describe the original run.
+- **Jitter** estimates frame-to-frame rotation in degrees on successive fresh poses during reviewed holds. Grid jitter compares nearest sticker dots on matching measured centers after subtracting translation. Both can include hand movement. Check pair counts and stale frames alongside these values.
+- **Replay** uses the original confirmed events by default. The state and settled options rerun recognition continuously from the logged measurements and motion, starting solved. Live timing and jitter metrics still refer to the original recording. A changed detector needs a separate video replay or new capture.
 
 ## Check a webcam locally
 

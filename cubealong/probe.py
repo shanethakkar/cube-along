@@ -386,6 +386,7 @@ class Window:
         else:
             self.privacy.configure(text="Saved locally  ·  Recording off", bg="#173934", fg=MINT)
             print("Silent recording saved", path, recording.frames, "frames", flush=True)
+            return path
 
     def retake(self, event):
         if self.scan is None or not 526 <= event.y < 590:
@@ -599,10 +600,7 @@ class Window:
         if not self.capture.isOpened():
             self.stop("Camera unavailable. Check permissions and close other camera apps.")
             return
-        self.capture.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-        self.capture.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
-        self.capture.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
-        self.capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        self.configure_camera()
         self.button.configure(text="Stop camera", bg=AMBER)
         if not self.guided:
             self.record.configure(state="normal")
@@ -615,6 +613,12 @@ class Window:
         elif self.baseline:
             self.show_step()
         self.tick()
+
+    def configure_camera(self):
+        self.capture.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+        self.capture.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
+        self.capture.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+        self.capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
 
     def tick(self):
         from PIL import ImageTk
