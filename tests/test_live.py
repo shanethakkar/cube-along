@@ -95,7 +95,7 @@ class ComparisonTests(unittest.TestCase):
         self.assertIsNone(win.recording)
         self.assertEqual(str(win.record["state"]), "disabled")
         models.assert_not_called()
-        win.scan.palette = Mock()
+        win.scan.palette = Mock(white=np.float32([245, 190, 160]))
         win.accept()
         live = win.comparison
         live.step = Mock(wraps=live.step)
@@ -119,6 +119,7 @@ class ComparisonTests(unittest.TestCase):
         display = log["display"]
         self.assertFalse(display["guesses"] or display["camera"] or display["held"])
         self.assertEqual(len(log["outlines"]), 2)
+        self.assertTrue(log["cool"])
         self.assertGreater(log["processing_ms"], 0)
         self.assertIsNone(display["original_layer"])
         self.assertEqual(len(display["original"]), 54)
@@ -162,5 +163,6 @@ class ComparisonTests(unittest.TestCase):
         win.scan.palette = Mock()
         win.accept()
         self.assertFalse(win.comparison.frames)
+        self.assertFalse(win.comparison.cool)
         self.assertEqual(win.comparison.changes, 0)
         self.assertIsNone(win.recording)

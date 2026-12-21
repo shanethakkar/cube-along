@@ -54,7 +54,9 @@ def live(folder, model, activity, device, *, redetect=False, marks=None):
             for row, image in align(map(json.loads, stream), video(capture)):
                 ms = row["ms"]
                 before = tracker.preview.changes
-                boxes = row.get("comparison", {}).get("outlines")
+                comparison = row.get("comparison", {})
+                tracker.cool = comparison.get("cool", False)
+                boxes = comparison.get("outlines")
                 if boxes is None and detector is not None:
                     boxes = detector(image)
                 info = tracker.step(ms, image, measured_faces(row), detections=boxes or ())

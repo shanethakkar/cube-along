@@ -101,6 +101,7 @@ class LiveRecovery(PreviewTracker):
         self.crop = AdaptiveCrop()
         self.changes = self.revisions = 0
         self.last_update = None
+        self.cool = False
 
     def step(self, ms, image, faces, *, detections=()):
         if self.frames and ms-self.frames[-1][0] > 400:
@@ -118,7 +119,7 @@ class LiveRecovery(PreviewTracker):
         before = self.preview.changes
         self.boxes = outlines(detections)
         boxes = self.boxes or [f for f in faces if not f.projected]
-        patches = read(boxes, faces, sample(image, boxes))
+        patches = read(boxes, faces, sample(image, boxes), cool=self.cool)
         faces = green_edges(image, faces)
         pose, fits, views, patterns, update = self.observe(ms, faces, activity, prob, self.boxes, patches)
         self.grips.follow(self.view, ms, pose, fits, faces, self.body, self.surface)

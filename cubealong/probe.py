@@ -14,6 +14,7 @@ from .calibration import GUIDE, NAMES, ORDER, GuidedScan, RotationScan
 from .continuity import CubeMemory
 from .estimation import StateTracker, sticker_map
 from .faces import CENTERS, GridReader, project_grid
+from .finder import Stabilizer, detector_table
 from .geometry import COLORS, SOLVED, moved
 from .layers import LayerMotion
 from .model_view import CubeView, ModelPanel, change_hint, layout_hint
@@ -279,7 +280,7 @@ class Window:
         self.scan = self.palette = None
         mode = "State estimation" if estimate else "Experimental tracking" if temporal else "Webcam check"
         if models is not None:
-            mode = "Surface comparison"
+            mode = "Stabilized comparison"
         root.title(f"CubeAlong  /  {mode}")
         root.configure(bg=BG)
         root.resizable(False, False)
@@ -302,7 +303,7 @@ class Window:
             widget.pack(fill="x", pady=(6, 8))
             return widget
 
-        label("CUBEALONG    /    "+("SURFACE COMPARISON" if models is not None else "CAMERA CHECK"),
+        label("CUBEALONG    /    "+("STABILIZED COMPARISON" if models is not None else "CAMERA CHECK"),
               12, MINT, True)
         self.status = label("Camera off", 23, TEXT, True)
         if rotate:
@@ -432,9 +433,11 @@ class Window:
                 return
             start = None if isinstance(self.scan, RotationScan) else self.scan.scan
             self.probe = Probe(start, temporal=self.temporal, estimate=self.estimate)
+            self.table = detector_table(self.scan.palette.white)
             if self.models is not None:
                 from .live import LiveRecovery
                 self.comparison = LiveRecovery(self.models, start, rapid=self.rapid)
+                self.comparison.cool = self.table is not None
             self.panel.reset(waiting=True)
             self.record.configure(state="normal")
             self.privacy.configure(text="RECORDING OFF  ·  Click Record to save", fg=AMBER)
@@ -587,6 +590,7 @@ class Window:
         self.phase = 0
         self.privacy.configure(text="RECORDING OFF  ·  Local only", bg="#26354B", fg=TEXT)
         self.reader.reset_lighting()
+        self.finder, self.table = Stabilizer(), None
         self.probe = Probe(temporal=self.temporal, estimate=self.estimate)
         self.memory = (CubeMemory(predict=self.predict) if self.estimate else
                        GridMemory() if self.temporal else None)
@@ -631,7 +635,10 @@ class Window:
                 return
             detections = ()
             if self.estimate and self.palette is not None:
-                detections = self.reader.detect(image)
+                # Normalize only the model input. Read every color and
+                # measure motion in the original calibrated image.
+                model_image = cv2.LUT(image, self.table) if self.table is not None else image
+                detections = self.finder.step(ms, image, self.reader.detect(model_image))
                 faces = cube_grids(ms, image, detections, self.palette, self.memory)
             else:
                 faces = self.reader(image, palette=self.palette) if self.palette else self.reader(image)
@@ -652,6 +659,7 @@ class Window:
                                   original_layer=self.probe.model.layer, recording=self.recording is not None)
                 if self.recording is not None:
                     info["processing_ms"] = round(1000*(monotonic()-started), 2)
+                    info["cool"] = self.comparison.cool
                     info["outlines"] = [(box.confidence, box.corners.tolist()) for box in self.comparison.boxes]
             phase = self.phase+1 if self.baseline else None
             if self.recording is not None:
@@ -661,6 +669,11 @@ class Window:
                 except OSError:
                     self.finish_recording(failed=True)
             guides = self.memory.guides if self.estimate else ()
+            if self.comparison is not None:
+                # A predicted neighbor can jump between tilt solutions.
+                # Keep the camera overlay tied to measured faces only.
+                faces = [f for f in faces if not f.projected]
+                guides = ()
             self.photo = ImageTk.PhotoImage(preview(image, faces, sample.get("suspect", ()), guides))
             self.video.itemconfigure(self.item, image=self.photo)
             clear = self.probe.locked and sample["decision"] == "ready"
@@ -720,7 +733,7 @@ class Window:
         self.finish_recording()
         self.record.configure(state="disabled")
         self.palette = self.scan = self.probe = None
-        self.memory = None
+        self.memory = self.finder = self.table = None
         self.panel.reset()
         self.action.pack_forget()
         self.switch.pack_forget()

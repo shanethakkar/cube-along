@@ -22,7 +22,7 @@ def sample(image, boxes):
     return cv2.remap(image, points, None, cv2.INTER_LINEAR).reshape(-1, 9, 25, 3)
 
 
-def read(boxes, faces, patches):
+def read(boxes, faces, patches, *, cool=False):
     """Reject fingers and resolve partial patches against the scanned colors."""
     if not len(patches):
         return []
@@ -61,10 +61,53 @@ def read(boxes, faces, patches):
                     labels[i] = "U" if white[n, i] else "?"
                 elif value in "RL" and labels[i] in "RL?":
                     labels[i] = value
+                elif cool and value == "?" and labels[i] in "RL":
+                    # Dim orange crosses the raw red threshold under a
+                    # blue cast. Abstain near this boundary if calibration
+                    # also failed to separate these two colors.
+                    patch = h[9*n+i]
+                    if np.count_nonzero((patch >= 3) & (patch <= 8)) >= 9:
+                        labels[i] = "?"
                 elif value in "BDF" and labels[i] == "?":
                     labels[i] = value
         result.append(Face(box.confidence, box.corners, "".join(labels)))
+    if cool:
+        cool_bands(result, h, s, v)
     return result
+
+
+def cool_bands(faces, hue, sat, value):
+    """In blue light red plastic can look violet at a grazing angle."""
+    def supported(mask, minimum):
+        return (mask.sum(1) >= minimum).reshape(-1, 9)
+
+    violet = supported((hue >= 136) & (hue < 175) & (sat >= 128) & (value >= 82), 10)
+    pink = supported((hue >= 139) & (hue < 173) & (sat >= 104) & (value >= 90), 9)
+    green = supported((hue >= 53) & (hue < 94) & (sat >= 55) & (value >= 85), 6)
+    white = supported((hue >= 97) & (hue <= 122) & (sat < 149) & (value >= 186), 9)
+    saturation = np.median(sat, axis=1).reshape(-1, 9)
+    for f, warm, pale, light, mint, levels in zip(faces, violet, pink, white, green, saturation):
+        labels = np.array(list(f.stickers))
+        # Never use violet alone to establish a center or a changed sticker.
+        # Require a pair along an outside row or column, away from fingers.
+        for strip in ([0, 1, 2], [6, 7, 8], [0, 3, 6], [2, 5, 8]):
+            red = warm[strip] | (labels[strip] == "R")
+            if red.any() and (red | pale[strip]).sum() >= 2:
+                for i in strip:
+                    if (warm[i] or pale[i]) and labels[i] == "?":
+                        labels[i] = "R"
+            if mint[strip].sum() >= 2:
+                for i in strip:
+                    if mint[i] and labels[i] == "?":
+                        labels[i] = "F"
+        labels[light & (labels == "?")] = "U"
+        # Reflections can make a colored band look white. Compare with
+        # clearly neutral stickers on this plane, leaving the logo alone.
+        outer = np.arange(9) != 4
+        neutral = (labels == "U") & outer
+        if neutral.any():
+            labels[neutral & (levels > levels[neutral].min()+25) & (levels > 110)] = "?"
+        f.stickers = "".join(labels)
 
 
 # Neighboring planes traverse a shared edge in opposite directions.
