@@ -92,7 +92,9 @@ def sample_colors(image, points):
 class LayerMotion:
     """Carry tracked sticker patches through a short twist, including a reversal."""
 
-    def __init__(self):
+    def __init__(self, *, early=False):
+        self.early = early
+        self.growing = 0
         self.stamp = self.active = None
         self.angle = 0.
 
@@ -156,11 +158,17 @@ class LayerMotion:
                 k, change, spin = result
                 if self.active is None:
                     self.started = ms
+                    self.growing = 0
+                # Consecutive increments of at least three degrees distinguish
+                # a moving strip from a nearly stationary patch drifting.
+                self.growing = self.growing+1 if abs(self.angle+change) > abs(self.angle)+.05 else 0
                 self.active, self.stamp = k, ms
                 self.rotation = self.rotation @ cv2.Rodrigues(spin)[0]
                 self.angle += change
                 if .04 < abs(self.angle) < 1.95:
-                    if abs(self.angle) > .30 and len(self.support) >= 2:
+                    quick = (self.early and self.growing >= 2 and len(self.support) >= 4
+                             and ms-self.started <= 150 and abs(self.angle) >= .25)
+                    if quick or (abs(self.angle) > .30 and len(self.support) >= 2):
                         move = NAMES[k] + ("'" if self.angle < 0 else "")
                         return move, min(.97, abs(self.angle)*2/np.pi)
                     return None

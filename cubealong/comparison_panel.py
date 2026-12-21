@@ -25,6 +25,10 @@ def grip_label(view, ms):
     return "Following your grip"
 
 
+def layer_log(layer):
+    return dict(move=layer[0], degrees=round(90*layer[1])) if layer else None
+
+
 class ComparisonPanel:
     def __init__(self, root):
         import tkinter as tk
@@ -93,7 +97,7 @@ class ComparisonPanel:
         c.itemconfigure(self.help, text="The original tracker names turns. The experiment checks sticker layouts "
                                       "and can recover across missed turns.")
 
-    def update(self, original, experiment, ms, sample, *, recording=False):
+    def update(self, original, experiment, ms, sample, *, original_layer=None, recording=False):
         from PIL import ImageTk
 
         c, view = self.canvas, experiment.view
@@ -109,16 +113,19 @@ class ComparisonPanel:
         info = sample["comparison"]
         disputed = info["disputed"] and not self.guesses
         layer = None if self.guesses or disputed else experiment.layer
+        if self.guesses or not original.locked or sample["decision"] == "rescan" or ms-view.seen > 180:
+            original_layer = None
         held = info["stale"] or ms-view.seen > 300
         if recording:
             info["display"] = dict(
                 guesses=self.guesses, camera=self.camera, muted=disputed,
+                original_layer=layer_log(original_layer), experimental_layer=layer_log(layer),
                 original="".join(FACES[x] for x in left),
                 experimental="".join(FACES[x] for x in right),
                 rotation=view.rotation.round(5).tolist(), held=held,
                 differences=int(np.count_nonzero(left != right)))
         for i, state in enumerate((left, right)):
-            twist = layer if i else None
+            twist = layer if i else original_layer
             dim = (i == 1 and held) or ms-view.seen > 300
             muted = i == 1 and disputed
             key = (basis.tobytes(), state.tobytes(), twist, dim, muted)
@@ -141,6 +148,8 @@ class ComparisonPanel:
         first = ("Needs rescan" if sample["decision"] == "rescan" else
                  "Finding grip" if not original.locked else
                  "Checking" if not ready else "Tracking")
+        if original_layer:
+            first, ready = "Layer in motion", False
         second = {"lost": "View lost", "partial": "Partial view", "checking": "Checking",
                   "consistent": "Visible colors fit"}[info["status"]]
         verified = info["status"] == "consistent" and not info["tentative"]
@@ -167,7 +176,7 @@ class ComparisonPanel:
             summary = "Guesses · " + summary
         elif disputed:
             summary = "Visible colors disagree"
-        elif layer:
+        elif layer or original_layer:
             summary = "Checking the turn"
         c.itemconfigure(self.summary, text=summary, fill=AMBER if self.guesses or disputed or count else TEXT)
         c.delete("centers")

@@ -73,6 +73,8 @@ This opt-in check needs the face detector, Tk and both local checkpoints. Use th
 ```bash
 "$py" -m unittest discover -s tests -p 'test_live.py'
 "$py" -m unittest discover -s tests -p 'test_preview.py'
+"$py" -m unittest discover -s tests -p 'test_rigid.py'
+"$py" -m unittest discover -s tests -p 'test_layers.py'
 "$py" -m cubealong.probe --compare "$study/turns.pt" "$study/h8.pt"
 ```
 
@@ -82,11 +84,11 @@ Both trackers receive the same starting layout, camera frames, timestamps and ca
 
 - **Original** shows the existing state estimator. Only this tracker writes to the turn history.
 - **Experimental** ranks legal layouts using recent camera motion and partial sticker patterns. **Tentative layout** means repeated camera evidence favors a different layout while the stricter check is still pending. The tracker also checks layouts up to two turns from its last supported state. It can recover after a bad guess even if the correct layout dropped out of the main search. A held preview dims when it loses visual support. **Layout lost** turns the right cube gray when repeated readings disagree with it. Keep the layers still and tilt the cube to show another side. The change counter includes revisions and returns to earlier layouts. Add `--partial-only` to disable the extra searches during rapid turns.
-- **Layer in motion** and **Slice in motion** show an estimated angle on the right cube only. A twist can reverse or disappear. The preview can also jump straight to a new layout if the motion was hidden. None of these estimates advances a lesson.
-- Both cubes use the same angle. **Camera view** makes it easier to check visible stickers against the video. With a partial grip, the app can follow the roll of one continuously visible face while holding its tilt. A second center seen repeatedly can help recover the angle. When the grip is lost, both hold the last angle. Show two centers to resume.
+- **Layer in motion** shows an estimated outer turn on either cube. The right cube can also show **Slice in motion**. The two trackers estimate twists independently. A twist can reverse or disappear. The preview can also jump straight to a new layout if the motion was hidden. None of these estimates advances a lesson.
+- Both cubes use the same angle. **Camera view** makes it easier to check visible stickers against the video. With a partial grip, the app can follow the roll of one continuously visible face while holding its tilt. A second center seen repeatedly can help recover the angle. A second outline can also guide the angle even when its stickers are unreadable. If two measured planes lose one center, the right preview can use a recent grip to compare the four possible rolls and short legal paths. The extra outlines never count as color readings. When the grip is lost, both hold the last angle. Show two centers to resume.
 - **Show guesses** reveals each tracker's current best estimate. The difference count compares all 54 stickers, including hidden ones. Matching layouts can both be wrong. **Visible colors fit** applies only to stickers the camera could read.
 
-Recording stays off unless you click **Record** after calibration. The [silent local recording](#optional-local-recording) includes a `comparison` entry in the frame log with experimental status, grip alternatives, preview age and reason, motion estimate, supported updates and revisions. Once a grip is available, `comparison.display` records the view controls, shared rotation and both displayed layouts as center letters in `cubealong.pose.POINTS` order. Its difference count follows the screen. The separate `comparison.differences` always compares the original tracker with the stricter experimental layout, even when guesses are visible.
+Recording stays off unless you click **Record** after calibration. The [silent local recording](#optional-local-recording) includes a `comparison` entry in the frame log with experimental status, grip alternatives, preview age and reason, motion estimate, supported updates and revisions. Once a grip is available, `comparison.display` records the view controls, shared rotation and both displayed layouts as center letters in `cubealong.pose.POINTS` order. The fields `original_layer` and `experimental_layer` inside `display` record the twist drawn on each cube or `null` for no twist. Its difference count compares the underlying layouts. The outer `comparison` entry includes `grip_source`, detected `outlines` and `processing_ms` from just after frame capture through the panel update. This excludes capture, recording and screen presentation. The separate `comparison.differences` always compares the original tracker with the stricter experimental layout, even when guesses are visible.
 
 ### Experimental tracking across frames
 
@@ -392,6 +394,25 @@ For a local recording that starts solved and includes measured faces in `frames.
 "$py" tests/check_webcam_recovery.py "$recording" "$study/turns.pt" "$study/h8.pt"
 "$py" tests/check_webcam_recovery.py "$recording" "$study/turns.pt" "$study/h8.pt" --live
 ```
+
+### Measure response to a turn
+
+For a comparison recording, mark the first visible motion and an exclusive end time before the next turn. Use the log timestamps in milliseconds. Set `marks` to the path of a local JSON file like this one. The example starts solved, shows one physical turn and its undo, then a no-turn control. Use the center letters in the cube's color frame, independent of how the player holds it. The layout lists a path from solved to the expected endpoint. Leave out `move` when checking a hold.
+
+```json
+[
+  {"start_ms": 1200, "end_ms": 2000, "move": "U", "layout": ["U"]},
+  {"start_ms": 2200, "end_ms": 3000, "move": "U'", "layout": []},
+  {"start_ms": 3200, "end_ms": 4000, "layout": []}
+]
+```
+
+```bash
+"$py" tests/check_latency.py "$recording/frames.jsonl" "$marks"
+"$py" tests/check_webcam_recovery.py "$recording" "$study/turns.pt" "$study/h8.pt" --live --marks "$marks"
+```
+
+The first command scores both recorded displays. The second replays the current experimental tracker from solved. For older recordings add `--redetect` to recover missing outlines with the face detector. The marks are read after inference. A response is the first matching twist direction or complete target layout. The layout time requires all 54 stickers and no twist. Gray, missing and guess views get no credit. Dim held layouts can still match. A missing time is reported as `null`. The first frame is numbered one. Other-layout frames may include the physical transition itself. These measurements depend on the manual marks and cannot establish time from camera exposure to screen.
 
 ## Reconstruct a solve from a recording
 

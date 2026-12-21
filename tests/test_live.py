@@ -101,6 +101,7 @@ class ComparisonTests(unittest.TestCase):
         live.step = Mock(wraps=live.step)
         sample = dict(decision="rescan", faces=2, visible=13, view="Colors disagree")
         win.probe.step = Mock(return_value=(sample, "State unclear", "Restart"))
+        reader.detect.return_value = [(1., f.corners) for f in faces(SOLVED)[:2]]
         win.recording = Mock()
         for _ in range(7):
             root.after_cancel(win.timer)
@@ -117,6 +118,9 @@ class ComparisonTests(unittest.TestCase):
         self.assertGreater(log["differences"], 0)
         display = log["display"]
         self.assertFalse(display["guesses"] or display["camera"] or display["held"])
+        self.assertEqual(len(log["outlines"]), 2)
+        self.assertGreater(log["processing_ms"], 0)
+        self.assertIsNone(display["original_layer"])
         self.assertEqual(len(display["original"]), 54)
         self.assertEqual(len(display["experimental"]), 54)
         self.assertEqual(display["differences"], log["differences"])
@@ -130,6 +134,16 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual(win.panel.canvas.itemcget(win.panel.notes[1], "text"), "Layout lost")
         self.assertTrue(disputed["display"]["muted"])
         self.assertFalse(log["display"]["muted"])
+        win.probe.tracker.locked = True
+        win.probe.model.layer = ("U", .3)
+        sample["decision"] = "uncertain"
+        root.after_cancel(win.timer)
+        win.tick()
+        display = win.recording.write.call_args.args[2]["comparison"]["display"]
+        self.assertEqual(display["original_layer"], dict(move="U", degrees=27))
+        self.assertEqual(win.panel.keys[0][2], ("U", .3))
+        self.assertIsNone(display["experimental_layer"])
+        self.assertFalse(win.probe.moves)
         win.panel.buttons[1].invoke()
         win.panel.buttons[2].invoke()
         self.assertTrue(win.panel.camera and win.panel.guesses)
@@ -138,6 +152,7 @@ class ComparisonTests(unittest.TestCase):
         self.assertIn("Guesses", win.panel.canvas.itemcget(win.panel.summary, "text"))
         display = win.recording.write.call_args.args[2]["comparison"]["display"]
         self.assertTrue(display["guesses"] and display["camera"])
+        self.assertIsNone(display["original_layer"])
         win.recording = None
         win.stop()
         self.assertIsNone(win.comparison)

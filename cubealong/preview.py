@@ -10,6 +10,7 @@ from .estimation import neighborhoods
 from .grips import extra_centers
 from .pose import CENTER, ROTATIONS, SLOTS
 from .recovery import Recovery, measure
+from .rigid import JointLayouts, RigidTrack
 from .tracking import ACTIONS
 from .vision import FACES
 
@@ -59,7 +60,7 @@ class StickerMemory:
         return np.where(clear, COLOR_IDS[best], 0)
 
 
-def contradicts(views, previous, best):
+def contradicts(views, previous, best, minimum=1):
     """At least one roll fits best. All rolls must rule out the old layout."""
     if not len(views):
         return False
@@ -67,7 +68,7 @@ def contradicts(views, previous, best):
     if not np.any(np.all(~known | (views == best), axis=1)):
         return False
     changed = known & (views != previous) & ~(WARM[views] & WARM[previous])
-    return bool(np.all(changed.any(axis=1)))
+    return bool(np.all(changed.sum(axis=1) >= minimum))
 
 
 class NearbyLayouts:
@@ -155,7 +156,7 @@ class LayoutPreview:
         self.reason = "start"
         self.changed_at = self.last_fit = None
 
-    def step(self, ms, best, margin, views, update, pooled=None, nearby=None):
+    def step(self, ms, best, margin, views, update, pooled=None, nearby=None, joint=None, anchor=None):
         if (not np.array_equal(best, self.leader) or
                 (self.samples and ms-self.samples[-1][0] > 180)):
             self.leader = best.copy()
@@ -168,17 +169,31 @@ class LayoutPreview:
             reason, selected = "supported", update
         elif nearby is not None:
             reason, selected = "nearby", nearby
-        elif (ms-self.since >= 65 and margin >= 4 and not np.array_equal(best, self.state)
+        elif joint is not None and not (margin >= 4 and np.any(
+                np.all((views == 0) | (views == best), axis=1))):
+            reason, selected = "joint", joint
+        elif (ms-self.since >= 65 and margin >= 2 and not np.array_equal(best, self.state)
               and len(views) and np.any(np.all((views == 0) | (views == best), axis=1))):
-            hits = sum(contradicts(v, self.state, best) for stamp, v in self.samples
-                       if ms-stamp <= 180)
-            if hits >= 2:
+            recent = [v for stamp, v in self.samples if ms-stamp <= 180]
+            # A single misread sticker may persist across many frames.
+            hits = sum(contradicts(v, self.state, best) for v in recent)
+            strong = [v for v in recent if contradicts(v, self.state, best, 2)]
+            # Leaving a supported state needs a wider view or repeated
+            # multi-sticker changes. Correcting a tentative guess is cheaper.
+            enough = (not np.array_equal(self.state, anchor) or len(strong) >= 2 or
+                      any(np.count_nonzero(v[0]) >= 12 for v in strong))
+            if hits >= 2 and margin >= 4 and enough:
                 reason = "repeated"
-            elif (hits and pooled is not None and len(views) == 1 and
+            elif (np.array_equal(best, anchor) and len(views) == 1 and
+                  sum(len(v) == 1 and np.count_nonzero(v) >= 10 for v in strong) >= 3):
+                # Undo a tentative change when direct readings repeatedly
+                # support returning to the last accepted layout.
+                reason = "return"
+            elif (margin >= 4 and pooled is not None and len(views) == 1 and
                   np.all((views[0] == 0) | (views[0] == best))):
                 # Require additional support at a currently undecided cell.
                 weak = np.where(views[0] == 0, pooled, 0)
-                if contradicts(weak[None], self.state, best):
+                if contradicts(views, self.state, best) and contradicts(weak[None], self.state, best):
                     reason = "pooled"
 
         if reason:
@@ -216,9 +231,12 @@ class PreviewTracker:
         self.stickers = StickerMemory()
         self.preview = LayoutPreview(start)
         self.nearby = NearbyLayouts()
+        self.body = RigidTrack()
+        self.joint = JointLayouts()
 
-    def observe(self, ms, faces, activity, prob):
+    def observe(self, ms, faces, activity, prob, boxes=()):
         pose, fits, views, patterns = measure(faces)
+        self.body.step(ms, pose, fits, faces, boxes)
         search = self.search
         update = search.camera(ms, views, patterns, activity, prob)
         best = search.states[0]
@@ -227,7 +245,8 @@ class PreviewTracker:
                   not np.array_equal(self.preview.leader, best))
         pooled = self.stickers.step(ms, pose, fits, moving)
         nearby = self.nearby.step(ms, views, search.anchor, self.preview.state)
-        self.preview.step(ms, best, self.margin, views, update, pooled, nearby)
+        joint = self.joint.step(ms, self.body, views, self.nearby, self.preview.state, WARM)
+        self.preview.step(ms, best, self.margin, views, update, pooled, nearby, joint, search.anchor)
         return pose, fits, views, patterns, update
 
 
@@ -301,7 +320,8 @@ class GripCandidates:
             return None
         return angles[costs.argmin()]
 
-    def follow(self, view, ms, pose, fits, faces=()):
+    def follow(self, view, ms, pose, fits, faces=(), body=None):
+        self.source = "partial"
         if len(fits) == 1 and view.rotation is not None:
             direct = pose.rotation @ ROTATIONS[fits[0]].T
             # A bad center can reverse the grip. Require another nearby
@@ -316,17 +336,32 @@ class GripCandidates:
                 self.pending = None
         inferred = self.step(ms, pose, fits)
         hint = self.second_center(ms, pose, fits, faces)
+        if (body is not None and body.pose is not None and view.rotation is not None
+                and ((body.rotation*view.rotation).sum() > 2.1
+                     or (ms-view.seen > 300 and 60 <= ms-body.direct <= 350))):
+            view.partial = True
+            view.update(ms, body.rotation, [])
+            self.source = body.source
+            self.remember(view, body.pose)
+            return
         if hint is not None and view.rotation is not None:
             if ms-view.seen > 300 or (hint*view.rotation).sum() > 2.7:
                 view.partial = True
                 view.update(ms, hint, [])
+                self.source = "center hint"
                 self.remember(view, pose)
                 return
         if len(fits) == 1:
+            self.source = "centers"
             view.follow(ms, pose, fits, [])
             return
         if (inferred is None or view.rotation is None or view.seen is None
                 or ms-view.seen > 180 or (inferred*view.rotation).sum() < 2.7):
+            if (view.seen is not None and ms-view.seen <= 250 and
+                    (len(fits) == 4 or (not len(fits) and (pose is None or not pose.colors[CENTER].any())))):
+                if view.follow_edges(ms, faces):
+                    self.source = "edges"
+                    return
             if (len(fits) == 4 and view.seen is not None and ms-view.seen <= 180
                     and np.count_nonzero(pose.colors) >= 5):
                 # The center is still visible. Corner motion can measure roll

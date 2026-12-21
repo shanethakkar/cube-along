@@ -278,7 +278,7 @@ class Window:
         self.scan = self.palette = None
         mode = "State estimation" if estimate else "Experimental tracking" if temporal else "Webcam check"
         if models is not None:
-            mode = "Live preview comparison"
+            mode = "Motion comparison"
         root.title(f"CubeAlong  /  {mode}")
         root.configure(bg=BG)
         root.resizable(False, False)
@@ -301,7 +301,7 @@ class Window:
             widget.pack(fill="x", pady=(6, 8))
             return widget
 
-        label("CUBEALONG    /    "+("PREVIEW COMPARISON" if models is not None else "CAMERA CHECK"),
+        label("CUBEALONG    /    "+("MOTION COMPARISON" if models is not None else "CAMERA CHECK"),
               12, MINT, True)
         self.status = label("Camera off", 23, TEXT, True)
         if rotate:
@@ -611,6 +611,7 @@ class Window:
             if not ok:
                 self.stop("Camera disconnected. Check the device and try again.")
                 return
+            started = monotonic()
             ms = self.elapsed()
             image = center_view(frame)
             if self.scan is not None:
@@ -619,8 +620,10 @@ class Window:
                 self.video.itemconfigure(self.item, image=self.photo)
                 self.timer = self.root.after(15, self.tick)
                 return
+            detections = ()
             if self.estimate and self.palette is not None:
-                faces = cube_grids(ms, image, self.reader.detect(image), self.palette, self.memory)
+                detections = self.reader.detect(image)
+                faces = cube_grids(ms, image, detections, self.palette, self.memory)
             else:
                 faces = self.reader(image, palette=self.palette) if self.palette else self.reader(image)
                 if self.memory is not None:
@@ -632,11 +635,15 @@ class Window:
                 self.panel.update(self.probe.model, ms, sample)
             else:
                 # Same frame, time and measured grids. Neither search gets the step prompt.
-                info = self.comparison.step(ms, image, faces)
+                info = self.comparison.step(ms, image, faces, detections=detections)
                 original = self.probe.tracker
                 info["differences"] = int((original.state != self.comparison.search.anchor).sum())
                 sample["comparison"] = info
-                self.panel.update(original, self.comparison, ms, sample, recording=self.recording is not None)
+                self.panel.update(original, self.comparison, ms, sample,
+                                  original_layer=self.probe.model.layer, recording=self.recording is not None)
+                if self.recording is not None:
+                    info["processing_ms"] = round(1000*(monotonic()-started), 2)
+                    info["outlines"] = [(box.confidence, box.corners.tolist()) for box in self.comparison.boxes]
             phase = self.phase+1 if self.baseline else None
             if self.recording is not None:
                 try:

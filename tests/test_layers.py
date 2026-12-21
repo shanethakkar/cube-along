@@ -73,6 +73,19 @@ class LayerTests(unittest.TestCase):
                     self.assertEqual(name, move)
                     self.assertAlmostEqual(progress*90, expected, delta=7)
 
+    def test_early_strip_response_and_interrupted_turn(self):
+        for move in ("U", "y"):
+            tracker = LayerMotion(early=True)
+            tracker.step(0, frame(START, move, 0), self.pose, self.fits)
+            values = [tracker.step(i*40, frame(START, move, angle), None, [])
+                      for i, angle in enumerate((8, 16, 24, 16, 8, 0), 1)]
+            if move == "U":
+                self.assertEqual(values[1][0], move)
+                self.assertLess(values[1][1], values[2][1])
+                self.assertIsNone(values[-1])
+            else:
+                self.assertFalse(any(values))
+
     def test_reverse_before_completion_and_regrip(self):
         values = self.track("U", [10, 20, 30, 40, 30, 20, 10, 0])
         self.assertGreater(values[3][1], values[4][1])

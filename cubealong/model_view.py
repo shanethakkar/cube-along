@@ -9,6 +9,7 @@ from PIL import Image
 from .calibration import NAMES
 from .geometry import COLORS, NORMALS, SLICES, SOLVED, moved
 from .pose import ROTATIONS
+from .vision import FACES
 
 # OpenCV axes are image-right, down and away from the camera. The person
 # faces the camera. Both view bases are proper rotations, not reflections.
@@ -167,6 +168,26 @@ class CubeView:
             self.roll_target = cv2.Rodrigues(np.array([0., 0., roll]))[0] @ self.roll_target
             self.outlines = outlines
         return self.roll_target
+
+    def follow_edges(self, ms, faces):
+        """Bridge a brief drop in readable stickers on a previously located plane."""
+        outlines = {}
+        for face in faces:
+            center = face.stickers[4]
+            if face.projected or center == "?" or face.stickers.count(center) < 3:
+                continue
+            key = FACES.index(center)
+            if key not in self.outlines:
+                continue
+            edges = face.corners-face.corners.mean(axis=0)
+            if .8 < np.linalg.norm(edges)/np.linalg.norm(self.outlines[key]) < 1.25:
+                outlines[key] = edges
+        rotation = self._partial_roll(outlines)
+        if rotation is None:
+            return False
+        self.partial = True
+        self.update(ms, rotation, [])
+        return True
 
     def follow(self, ms, pose, fits, moves, *, continued=None):
         """Carry the display through a partial view without changing the move search."""

@@ -11,6 +11,7 @@ from .layers import LayerMotion, SliceMotion
 from .model_view import CubeView
 from .preview import GripCandidates, PreviewTracker
 from .recovery import TurnGate
+from .rigid import outlines
 from .teacher import thumbnail
 from .tracking import initial_state
 
@@ -91,15 +92,16 @@ class LiveRecovery(PreviewTracker):
         super().__init__(start, rapid)
         self.view = CubeView()
         self.grips = GripCandidates()
-        self.motion = LayerMotion()
+        self.motion = LayerMotion(early=True)
         self.slice_motion = SliceMotion()
         self.layer = self.last_outer = None
+        self.suppressed = None
         self.frames = deque()
         self.crop = AdaptiveCrop()
         self.changes = self.revisions = 0
         self.last_update = None
 
-    def step(self, ms, image, faces):
+    def step(self, ms, image, faces, *, detections=()):
         if self.frames and ms-self.frames[-1][0] > 400:
             # No timing evidence across a capture interruption.
             self.frames.clear()
@@ -114,18 +116,18 @@ class LiveRecovery(PreviewTracker):
         activity, prob = self.models(np.asarray(times), np.stack(frames))
         before = self.preview.changes
         faces = green_edges(image, faces)
-        pose, fits, views, patterns, update = self.observe(ms, faces, activity, prob)
-        self.grips.follow(self.view, ms, pose, fits, faces)
+        self.boxes = outlines(detections)
+        pose, fits, views, patterns, update = self.observe(ms, faces, activity, prob, self.boxes)
+        self.grips.follow(self.view, ms, pose, fits, faces, self.body)
         if update is not None:
             self.changes += 1
             self.revisions += int(self.search.revised)
             self.last_update = ms
         changed = before != self.preview.changes
-        outer = self.motion.step(ms, image, pose, fits, reset=changed)
-        middle = self.slice_motion.step(ms, image, pose, fits, reset=changed)
-        # A single flow spike during a regrip must not animate a twist.
-        same = outer and self.last_outer and outer[0] == self.last_outer[0]
-        self.layer = middle or (outer if same else None)
+        # A carried roll can locate motion, never confirm a sticker.
+        motion_fits = [self.body.fit] if self.body.index is not None else fits
+        outer = self.motion.step(ms, image, pose, motion_fits, reset=changed)
+        middle = self.slice_motion.step(ms, image, pose, motion_fits, reset=changed)
         if not len(views):
             status = "partial" if patterns else "lost"
         elif len(views) > 1 or self.view.seen != ms:
@@ -136,11 +138,9 @@ class LiveRecovery(PreviewTracker):
             status = "checking"
         else:
             status = "consistent"
-        if status == "consistent" or self.view.seen is None or ms-self.view.seen > 180:
-            self.layer = self.last_outer = None
-        else:
-            self.last_outer = outer
-        return dict(status=status, updated=update is not None, revised=self.search.revised,
+        self.layer = self.preview_motion(ms, status, outer, middle)
+        source = self.grips.source if self.view.seen == ms else "held"
+        return dict(grip_source=source, status=status, updated=update is not None, revised=self.search.revised,
                     changes=self.changes, revisions=self.revisions,
                     mode="combined" if self.search.rapid else "partial",
                     crop=self.crop.size, margin=round(self.margin, 3),
@@ -153,3 +153,24 @@ class LiveRecovery(PreviewTracker):
                     stale=self.preview.stale(ms), disputed=self.preview.disputed,
                     layer=(dict(move=self.layer[0], degrees=round(self.layer[1]*90))
                            if self.layer else None))
+
+    def preview_motion(self, ms, status, outer, middle):
+        """Show a quick coherent strip immediately. Reject slow drift and regrips."""
+        if status == "consistent" and self.motion.active is not None:
+            self.suppressed = self.motion.started
+        previous, self.last_outer = self.last_outer, None
+        if status == "consistent" or self.view.seen is None or ms-self.view.seen > 180:
+            return None
+        if not outer:
+            return middle
+        age = ms-self.motion.started
+        same = previous and outer[0] == previous[0]
+        if not same and age > 180:
+            return middle
+        self.last_outer = outer
+        # A large one-frame jump is more likely a bad flow match. Require
+        # another sample unless motion is already building over several frames.
+        sustained = status == "partial" and self.motion.growing >= 4
+        early = ((self.suppressed != self.motion.started or sustained) and len(self.motion.support) >= 3
+                 and age <= 150 and (age > 0 or outer[1] < .26))
+        return middle or (outer if same or early else None)
