@@ -306,7 +306,7 @@ class Window:
               12, MINT, True)
         self.status = label("Camera off", 23, TEXT, True)
         if rotate:
-            intro = "Start solved. Slowly rotate the whole cube to show all six colors in any order."
+            intro = "Start solved. Show three sides together, then roll the cube to show the opposite corner."
         elif guided:
             intro = "Start with a solved or scrambled cube. Scan six faces without turning a layer."
         else:
@@ -518,11 +518,11 @@ class Window:
         ready = scan.palette is not None
         self.status.configure(text="Review colors" if ready else "Rotate freely", fg=MINT if ready else TEXT)
         self.hint.configure(text=scan.error or (
-            "Check the six colors below. Continue only if your cube is still solved." if ready else
-            "Slowly rotate your solved cube in any order. Tilt to show the top and bottom. Keep layers fixed."))
+            "Check the swatches below. Keep rotating to refine them, or continue if the cube is still solved."
+            if ready else "Show a corner, then roll toward the opposite corner. Keep the layers fixed."))
         self.action.configure(text="Cube is solved · Check a turn  ·  C" if ready else "Waiting for six colors",
                               state="normal" if ready else "disabled")
-        self.latest.configure(text="Click a captured color to sample it again.")
+        self.latest.configure(text="Click a swatch to reset just that color.")
         canvas.create_rectangle(0, 490, 342, 608, fill=BG, outline="", tags="scan")
         canvas.create_text(171, 508, text=f"{len(scan.readings)} of 6 colors captured",
                            fill=TEXT, font=("DejaVu Sans", 11), tags="scan")
@@ -538,18 +538,26 @@ class Window:
         scan = self.scan
         self.video.delete("outline")
         if isinstance(scan, RotationScan):
-            if scan.palette is not None or scan.error:
-                return
-            before = len(scan.readings)
+            before = scan.revision
             outlines = scan.observe(ms, image, self.reader.detect(image))
             for corners in outlines:
                 self.video.create_polygon(*(corners*(342/432)).ravel().tolist(), outline=MINT,
                                           fill="", width=2, tags="outline")
             self.video.tag_raise("scan")
-            if len(scan.readings) != before:
+            if scan.revision != before:
                 self.show_scan()
-            unclear = scan.last_visible is None or ms-scan.last_visible > 700
-            self.stats.configure(text="Keep fingers clear and slow down a little." if unclear else "", fg=MUTED)
+            missing = [NAMES[f] for f in ORDER if f not in scan.readings]
+            if scan.palette is not None:
+                message = "All six colors ready"
+            elif not missing:
+                message = "Tilt the cube to separate similar colors."
+            elif len(missing) <= 3:
+                message = "Still looking for " + ", ".join(missing)
+            elif scan.last_visible is None or ms-scan.last_visible > 700:
+                message = "Keep the cube in view and fingers near the edges."
+            else:
+                message = "Learning colors from different angles"
+            self.stats.configure(text=message, fg=MUTED)
             return
         if scan.face is None:
             return

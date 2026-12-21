@@ -44,7 +44,7 @@ def features(bgr):
 
 
 class Palette:
-    def __init__(self, readings, examples=None):
+    def __init__(self, readings, examples=None, *, solved=False):
         self.white = np.float32(readings["U"][4])
         self.centers = features(np.array([readings[f][4] for f in ORDER]))
         for i, a in enumerate(self.centers):
@@ -52,6 +52,12 @@ class Palette:
                 if np.linalg.norm(a-b) < 12:
                     one, two = NAMES[ORDER[j]], NAMES[ORDER[i]]
                     raise ValueError(f"Centers too similar. Recheck {one} and {two}.")
+        # A bright reflection can halve the saturation of yellow without
+        # changing its hue. Model that highlight only on a solved scan.
+        self.highlight = None
+        if solved:
+            yellow = np.float32(readings["D"][4])
+            self.highlight = features(127.5 * (1 + yellow / max(1., yellow.max())))
         # Only retain variations consistent with the six reviewed colors.
         # Reject samples closer to a competing color or near the boundary.
         self.variants = []
@@ -68,6 +74,14 @@ class Palette:
         for i, variant in self.variants:
             alt = np.linalg.norm(points-variant, axis=-1)
             distances[..., i] = np.minimum(distances[..., i], alt+3)
+        if self.highlight is not None:
+            # A washed-out yellow can be closer to a pale green swatch.
+            # Require a close highlight match and two bright channels.
+            delta = np.linalg.norm(points-self.highlight, axis=-1)
+            bright = (bgr[..., 1] > 215) & (bgr[..., 2] > 215)
+            yellow = ORDER.index("D")
+            distances[..., yellow] = np.minimum(distances[..., yellow],
+                                                 np.where(bright & (delta < 8), delta+4, np.inf))
         labels = distances.argmin(axis=-1)
         first, second = np.moveaxis(np.partition(distances, 1, axis=-1)[..., :2], -1, 0)
         uncertain = (bgr.max(axis=-1) < 60) | (first > 30) | (second-first < 5) | (first > .8*second)
@@ -281,7 +295,7 @@ SOLVED_RANGES = {
 }
 
 
-def uniform_face(image, corners):
+def solved_sample(image, corners):
     """Estimate one solved face from sticker interiors in any orientation."""
     h, w = image.shape[:2]
     corners = np.ascontiguousarray(corners, np.float32)
@@ -290,21 +304,48 @@ def uniform_face(image, corners):
         return None
     area = cv2.contourArea(corners, oriented=True)
     edges = corners - np.roll(corners, 1, axis=0)
-    if area < max(h*w*PRIMARY_AREA, .25*np.max(np.sum(edges**2, axis=1))):
+    ratio = area / max(1., np.max(np.sum(edges**2, axis=1)))
+    if area < .65*h*w*PRIMARY_AREA or ratio < .18:
         return None
 
     cells = np.uint8(np.median(patches(image, corners, scanning=True), axis=1))
     hue, sat, value = cv2.cvtColor(cells[None], cv2.COLOR_BGR2HSV)[0].astype(int).T
     hue[hue > 155] -= 180
     labels = np.full(9, "?")
-    labels[(sat < 48) & (value > 130)] = "U"
     for name, (lo, hi, minimum) in SOLVED_RANGES.items():
         labels[(lo <= hue) & (hue <= hi) & (sat >= minimum) & (value > 65)] = name
-    face = str(labels[4])
-    same = labels == face
-    if face == "?" or same.sum() < 7 or np.any(~same & (labels != "?")):
+    # A cool cast on white can be stronger than the tint of pale green.
+    # Keep the gap between white and saturated blue in dimmer light.
+    cool = (hue >= 94) & (hue <= 134)
+    white = (sat < 44) | (cool & ((sat < 108) | ((value > 210) & (sat < 140))))
+    labels[white & (value > 130)] = "U"
+    labels[(52 <= hue) & (hue <= 82) & (sat >= 54) & (value >= 125)] = "F"
+
+    # On a solved cube the eight outer stickers are independent samples
+    # of the cap color. A dark logo or a tinted rim must not set the white.
+    outer = np.arange(9) != 4
+    face = "U" if np.count_nonzero(outer & (labels == "U")) >= 5 else str(labels[4])
+    if face == "?" or np.any(outer & (labels != face) & (labels != "?")):
         return None
-    return face, np.median(cells[same], axis=0)
+    if face == "U" and labels[4] not in "U?" and not (cool[4] and sat[4] < 155):
+        return None
+    same = outer & (labels == face)
+    if same.sum() < (5 if face == "U" else 6):
+        return None
+    # Reject a finger or glare outside the dominant patch cluster.
+    median = np.median(cells[same], axis=0)
+    spread = np.max(abs(cells-median), axis=1)
+    same &= spread < 40
+    if same.sum() < 5:
+        return None
+    color = np.median(cells[same], axis=0)
+    quality = same.sum() * min(1., ratio/.55) / (1 + np.median(spread[same])/20)
+    return face, color, quality, min(2, int(ratio*3))
+
+
+def uniform_face(image, corners):
+    result = solved_sample(image, corners)
+    return result[:2] if result is not None else None
 
 
 class RotationScan:
@@ -313,49 +354,93 @@ class RotationScan:
     def __init__(self):
         self.readings = {}
         self.recent = {f: deque(maxlen=16) for f in ORDER}
+        self.views = {f: [[], [], []] for f in ORDER}
         self.examples = {f: [] for f in ORDER}
         self.palette = None
         self.error = ""
         self.last_visible = None
+        self.revision = 0
+        self.last_frame = None
 
     def retake(self, face):
         del self.readings[face]
         self.recent[face].clear()
+        for group in self.views[face]:
+            group.clear()
         self.examples[face].clear()
         self.palette = None
         self.error = ""
         self.last_visible = None
 
+    def refine(self, face):
+        # Give each range of tilt a bounded vote. A long pause at one
+        # angle should not drown out a clearer view from another angle.
+        colors, weights = [], []
+        for group in self.views[face]:
+            for color, quality in group:
+                colors.append(color)
+                weights.append(quality / max(2, len(group)))
+        colors = np.array(colors)
+        points = features(colors)
+        distances = np.linalg.norm(points[:, None]-points, axis=-1)
+        # Pick an observed color near the middle of the reliable readings.
+        # Cap the influence of a distant reflection on the selected swatch.
+        brightness = colors.max(axis=1)
+        cost = distances + .05 * abs(brightness[:, None]-brightness)
+        primary = np.argmin(np.minimum(cost, 25) @ weights)
+        self.readings[face] = colors[primary]
+        alternatives = self.examples[face]
+        alternatives.clear()
+        nearest = distances[primary].copy()
+        for _ in range(4):
+            score = np.where(distances[primary] < 22, nearest, 0.)
+            index = score.argmax()
+            if score[index] <= 5:
+                break
+            alternatives.append(colors[index])
+            nearest = np.minimum(nearest, distances[index])
+        self.revision += 1
+
     def observe(self, ms, image, detections):
-        if self.palette is not None or self.error:
+        if self.last_frame is not None and ms <= self.last_frame:
             return []
+        self.last_frame = ms
         outlines = []
+        seen = set()
+        revision = self.revision
         for _, corners in detections:
-            result = uniform_face(image, corners)
+            result = solved_sample(image, corners)
             if result is None:
                 continue
-            face, color = result
+            face, color, quality, tilt = result
             self.last_visible = ms
             outlines.append(corners)
-            if len(self.examples[face]) >= 4:
-                continue
             recent = self.recent[face]
-            if recent and ms <= recent[-1][0]:
+            if face in seen:
                 continue
-            recent.append((ms, color))
-            # Require independent views close in time and color. Position
-            # and roll can change continuously as the whole cube rotates.
-            matches = [(t, c) for t, c in recent
+            seen.add(face)
+            recent.append((ms, color, quality))
+            matches = [(t, c, q) for t, c, q in recent
                        if ms-t <= 500 and np.max(abs(c-color)) < 30]
-            if len(matches) >= 3 and ms-matches[0][0] >= 100:
-                sample = np.median([c for _, c in matches], axis=0)
-                primary = self.readings.setdefault(face, sample)
-                if (np.max(abs(sample-primary)) >= 12 and
-                        all(np.max(abs(c-sample)) >= 12 for c in self.examples[face])):
-                    self.examples[face].append(sample)
-        if len(self.readings) == len(ORDER):
+            if len(matches) < 3 or ms-matches[0][0] < 60:
+                continue
+            _, colors, weights = zip(*matches)
+            group = self.views[face][tilt]
+            group.append((np.median(colors, axis=0), np.mean(weights)))
+            recent.clear()
+            # Retain clear observations when later views are more occluded.
+            if len(group) > 6:
+                weakest = min(range(len(group)), key=lambda i: group[i][1])
+                group.pop(weakest)
+                if weakest == len(group):
+                    continue
+            self.refine(face)
+        if self.revision != revision and len(self.readings) == len(ORDER):
             try:
-                self.palette = Palette({f: [c]*9 for f, c in self.readings.items()}, self.examples)
+                readings = {f: [c]*9 for f, c in self.readings.items()}
+                self.palette = Palette(readings, self.examples, solved=True)
+                self.error = ""
             except ValueError as exc:
+                self.palette = None
                 self.error = str(exc)
         return outlines

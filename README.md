@@ -31,9 +31,11 @@ After installing tracking dependencies and downloading the face model, run the p
 .venv/bin/python -m unittest discover -s tests -p 'test_webcam.py'
 ```
 
-Slowly rotate the whole **solved** cube in any order. Tilt it to show the top and bottom. Keep the layers fixed. Several faces can register together. A green outline means a face looks uniform. The swatches below the preview fill in after repeated readings. While you rotate, the scan can keep up to four additional steady samples per color to account for lighting. It discards examples that could belong to another center and freezes the palette before tracking. Click a swatch to retake that color and clear its samples. If a color stays blank, briefly give the camera a clearer view of that face away from glare.
+Start with a **solved** cube. Point one corner toward the camera so three sides are visible, then roll the whole cube to show the opposite corner. Keep the layers fixed. Any order works. A green outline means the face looks uniform. The scan needs a few clear frames of each color. If a swatch stays empty, tilt that side into view. The window names the remaining colors when three or fewer are missing.
 
-Check all six swatches, then confirm the cube is solved to begin the turn check. This mode learns the colors and assumes a solved layout. It cannot verify a solve or read a scramble. Use **Start over with guided scan** for a scrambled cube or if colors are hard to distinguish. Switching modes clears the current scan. Both modes keep calibration in memory and leave recording off.
+You can continue as soon as the six swatches look right. Rotating a little farther lets the scan refine them. It compares repeated readings at different tilts, favors unobstructed stickers and keeps up to four alternate shades per color. For white it can use five matching outer stickers even when a logo obscures the center. Click a swatch to clear just that color and sample it again.
+
+Confirm the cube is solved to begin the turn check. This freezes the palette so a tracking error cannot change the calibration. Free rotation assumes a solved layout. It cannot verify a solve or read a scramble. Use **Start over with guided scan** for a scrambled cube or if colors are hard to distinguish. Switching modes clears the current scan. Both modes keep calibration in memory and leave recording off.
 
 ### Guided scan for a solved or scrambled cube
 

@@ -45,6 +45,74 @@ def view(state, rotation):
 
 
 class RotationScanTests(unittest.TestCase):
+    def test_two_opposite_corners_at_camera_speed(self):
+        from check_angles import project
+        scan = RotationScan()
+        for i, (yaw, elevation) in enumerate(((45, 35), (-135, -35))):
+            frame = np.zeros((768, 432, 3), np.uint8)
+            detected = []
+            for f, corners in project(yaw, elevation):
+                cv2.fillConvexPoly(frame, np.int32(corners), COLORS[f][::-1])
+                detected.append((.95, corners))
+            for ms in (0, 33, 67):
+                scan.observe(500*i+ms, frame, detected)
+            self.assertEqual(len(scan.readings), 3*(i+1))
+        self.assertIsNotNone(scan.palette)
+
+    def test_cool_white_can_use_outer_stickers_with_logo_and_occlusion(self):
+        for bgr in ((190, 144, 120), (244, 197, 130)):
+            scan = RotationScan()
+            frame = np.full((768, 432, 3), bgr, np.uint8)
+            frame[344:424, 176:256] = (30, 20, 15)
+            frame[264:504, 96:176] = (145, 130, 179)
+            for ms in (0, 40, 80):
+                scan.observe(ms, frame, [(.9, GUIDE)])
+            self.assertEqual(set(scan.readings), {"U"})
+            np.testing.assert_array_equal(scan.readings["U"], bgr)
+
+    def test_reject_finger_and_conflicting_stickers_on_white(self):
+        for frame in (image("UUUUUUUUB"), image("UUUURUUUU"),
+                      np.full((768, 432, 3), (147, 128, 180), np.uint8)):
+            scan = RotationScan()
+            for ms in (0, 40, 80):
+                scan.observe(ms, frame, [(.9, GUIDE)])
+            self.assertFalse(scan.readings)
+
+    def test_refine_after_ready_and_preserve_clear_samples_during_occlusion(self):
+        scan = RotationScan()
+        for i, face in enumerate(ORDER):
+            frame = image(face*9)
+            if face == "U":
+                frame[:] = (210, 182, 160)
+            for j in range(3):
+                scan.observe(i*500+j*40, frame, [(.9, GUIDE)])
+        initial = scan.palette
+        np.testing.assert_array_equal(initial.white, (210, 182, 160))
+        for i in range(9):
+            scan.observe(3000+i*40, image("U"*9), [(.9, GUIDE)])
+        np.testing.assert_array_equal(scan.palette.white, COLORS["U"][::-1])
+        np.testing.assert_array_equal(initial.white, (210, 182, 160))
+        covered = np.full((768, 432, 3), (210, 182, 160), np.uint8)
+        covered[264:504, 96:176] = 0
+        for i in range(30):
+            scan.observe(4000+i*40, covered, [(.9, GUIDE)])
+        np.testing.assert_array_equal(scan.palette.white, COLORS["U"][::-1])
+        scan.retake("U")
+        self.assertFalse(any(scan.views["U"]))
+        self.assertIsNone(scan.palette)
+
+    def test_pale_green_and_yellow_highlight_remain_distinct(self):
+        scan = RotationScan()
+        colors = {face: COLORS[face][::-1] for face in ORDER}
+        colors.update(F=(150, 196, 153), D=(118, 252, 252))
+        for i, face in enumerate(ORDER):
+            frame = np.full((768, 432, 3), colors[face], np.uint8)
+            for j in range(3):
+                scan.observe(i*400+j*40, frame, [(.9, GUIDE)])
+        for expected, color in (("F", colors["F"]), ("D", (188, 253, 252)), ("U", (250, 250, 250))):
+            frame = np.full((768, 432, 3), color, np.uint8)
+            self.assertEqual(scan.palette.stickers(frame, GUIDE), expected*9)
+
     def test_two_faces_per_view_arbitrary_order_roll_and_logo(self):
         scan = RotationScan()
         left = np.float32([[27, 130], [195, 210], [202, 420], [34, 308]])
@@ -112,6 +180,11 @@ class RotationScanTests(unittest.TestCase):
         self.assertIsNone(window.palette)
         for j in range(3):
             window.scan_frame(image("F"*9), 2000+j*60)
+        palette = window.scan.palette
+        for j in range(9):
+            window.scan_frame(image("U"*9, .85), 2400+j*40)
+        self.assertIsNot(window.scan.palette, palette)
+        self.assertIn("refine", window.hint["text"])
         window.action.invoke()
         self.assertEqual(window.probe.start, SOLVED)
         self.assertIsNotNone(window.palette)
